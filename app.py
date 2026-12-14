@@ -75,7 +75,7 @@ def _chk(r):
         raise RuntimeError(f"Supabase {r.status_code}: {r.text[:300]}")
 
 def lr_pack(d):
-    o = {k: d.get(k, "") for k in KEYS + ["cweight", "date", "ftype", "wunit", "cunit", "consignor_gst", "consignee_gst"]}
+    o = {k: d.get(k, "") for k in KEYS + ["cweight", "date", "ftype", "wunit", "cunit", "consignor_gst", "consignee_gst", "po_no"]}
     o["sign"] = bool(d.get("sign", True)); o["items"] = d.get("items") or []
     if d.get("bill"):
         o["bill"] = d["bill"]
@@ -290,6 +290,34 @@ def _party_gst_cb(who):
 def _gst_upper_cb(k):
     st.session_state[k] = re.sub(r"\s+", "", str(st.session_state.get(k, ""))).upper()
 
+# ---------- LR copies: 1 ya 4 (user ki choice, yaad rehti hai) ----------
+def lr_all_copies():
+    return [x.strip().upper() for x in str(cfg("LR_COPIES", "CONSIGNEE COPY,CONSIGNOR COPY,DRIVER COPY,TRANSPORTER COPY")).split(",") if x.strip()]
+
+def lr_copy_mode():
+    m = st.session_state.get("lr_ncopy") or cfg("LR_COPY_MODE", "all")
+    return "1" if str(m) == "1" else "all"
+
+def lr_copy_list():
+    allc = lr_all_copies()
+    return [""] if lr_copy_mode() == "1" or not allc else allc
+
+def _ncopy_cb(wkey):
+    v = st.session_state.get(wkey, "all")
+    st.session_state["lr_ncopy"] = v
+    try:
+        with db() as c:
+            c.execute("insert or replace into settings values('LR_COPY_MODE', ?)", (v,))
+    except Exception:
+        pass
+
+def copy_choice(wkey):
+    """LR PDF ki copies chunne ka option (Naya LR aur Saved LR dono jagah, ek hi choice)."""
+    n = len(lr_all_copies()) or 1
+    st.session_state[wkey] = lr_copy_mode()
+    st.radio("LR PDF mein kitni copies?", ["1", "all"], key=wkey, horizontal=True, on_change=_ncopy_cb, args=(wkey,),
+             format_func=lambda v: "1 copy" if v == "1" else f"{n} copies ({', '.join(x.title() for x in lr_all_copies())})")
+
 # ---------- form state ----------
 MAXI = 8   # ek LR mein max item lines
 KEYS = ["lr_no", "consignor", "consignee", "frm", "to", "truck",
@@ -303,7 +331,7 @@ def init():
             st.session_state.setdefault(f"f_{p}_{i}", "")
     st.session_state.setdefault("f_ftype", "TBB")
     st.session_state.setdefault("f_date", dt.date.today())
-    st.session_state.setdefault("f_cnor_gst", ""); st.session_state.setdefault("f_cnee_gst", "")
+    st.session_state.setdefault("f_cnor_gst", ""); st.session_state.setdefault("f_cnee_gst", ""); st.session_state.setdefault("f_po", "")
     if not st.session_state["f_lr_no"]:
         st.session_state["f_lr_no"] = next_lr_no()
 
@@ -451,7 +479,7 @@ def lr_token(d, descr_max=None):
         ds = _clean(it["descr"])
         rows.append("\x1f".join([_clean(it["packages"]), _clean(it["packing"]), ds[:descr_max] if descr_max else ds]))
     head = "\x1f".join(_clean(d.get(k, "")) for k in _F) + "\x1f" + ("1" if d.get("sign", True) else "0") + "\x1f" + _clean(d.get("wunit") or "KG") + "\x1f" + _clean(d.get("cunit") or "KG")
-    head += "\x1f" + _clean(d.get("consignor_gst", "")) + "\x1f" + _clean(d.get("consignee_gst", ""))   # purane QR mein ye nahi the - koi dikkat nahi
+    head += "\x1f" + _clean(d.get("consignor_gst", "")) + "\x1f" + _clean(d.get("consignee_gst", "")) + "\x1f" + _clean(d.get("po_no", ""))   # purane QR mein ye nahi the - koi dikkat nahi
     raw = (head + "\x1d" + "\x1e".join(rows)).encode("utf-8")
     co = zlib.compressobj(9, zlib.DEFLATED, -15)
     comp = co.compress(raw) + co.flush()
@@ -473,6 +501,7 @@ def lr_from_token(tok):
     d["cunit"] = p[len(_F) + 2] if len(p) > len(_F) + 2 and p[len(_F) + 2] else "KG"
     d["consignor_gst"] = p[len(_F) + 3] if len(p) > len(_F) + 3 else ""
     d["consignee_gst"] = p[len(_F) + 4] if len(p) > len(_F) + 4 else ""
+    d["po_no"] = p[len(_F) + 5] if len(p) > len(_F) + 5 else ""
     items = []
     for r in rest.split("\x1e") if rest else []:
         q = (r.split("\x1f") + ["", "", ""])[:3]
@@ -629,115 +658,144 @@ def make_pdf(d):
         for ln in simpleSplit(text, "Helvetica", sz, width * K):
             T(x, y, ln, sz); y += step
 
-    c.setFillColorRGB(1, 1, 1); c.rect(0, 0, PW, PH, fill=1, stroke=0)   # safed LR
-    # header
-    T(16, 82, "GSTIN -: " + GSTIN, 13.5, "Helvetica-Bold")
-    T(570, 80, f"All Subject to {JURIS} Jurisdiction", 8, "Helvetica-Bold", al="c")
-    L(455, 84, 685, 84, 0.6)
-    for i, m in enumerate(MOBILES[:3]):
-        T(1100, 70 + i * 23, ("Mob.: " if i == 0 else "") + m, 14, "Helvetica-Bold", (0, 0, 0), "r")
-    if os.path.exists(LOGO):
-        c.drawImage(ImageReader(LOGO), X(14), Y(223), 140 * K, 134 * K, preserveAspectRatio=True, anchor="c", mask="auto")
-    T(570, 133, COMPANY, 40, "Helvetica-Bold", RED, "c", maxw=700)
-    T(570, 177, TAGLINE, 11, "Helvetica-Bold", al="c", maxw=760)
-    T(570, 200, ADDRESS, 10, "Helvetica-Bold", al="c", maxw=760)
-    if EMAIL:
-        T(570, 218, "E-Mail:-" + EMAIL, 10, "Helvetica-Bold", al="c")
-    L(0, 226, 1105, 226, 1.2)
-    # caution / insurance / notice
-    T(190, 250, "CAUTION", 9, "Helvetica-Bold", al="c")
-    para(10, 268, "This Consignment Will not be detained diverted re-routed re- booked without Consignee Bank's written Permssion. will be delivered at the destination", 6.5, 375, 10)
-    T(575, 246, "AT OWNER'S RISK", 9, "Helvetica-Bold", al="c")
-    R(396, 255, 752, 418)
-    T(575, 277, "INSURANCE", 9.5, "Helvetica-Bold", al="c")
-    for y, t in [(298, "The Customer has stated that"), (320, "He has not Insured the Consignment      OR"),
-                 (342, "He has insured the Consignment"), (364, "Company ............................................................"),
-                 (386, "Policy No. ......................................  Date ................"), (408, "Risk .......................................................................")]:
-        T(404, y, t, 8)
-    R(758, 265, 1105, 413)
-    T(932, 288, "NOTICE", 9, "Helvetica-Bold", al="c")
-    para(764, 302, "The Consignment Covered by this set of special Lorry Receipt from Shall be Stored at the Destination Under the Control of the Transport Operator and shall be delivered to or to the order of the Consignee Bank whole name is mentioned in the Lorry Receipt. It will under no circumstance be delivered to any one without the written authority from the Consignee Bank or its orderendorsed on the consignee copy or on a seperate latter of authority", 6, 336, 11)
-    # consignment note box
-    R(8, 310, 387, 425); L(8, 358, 387, 358)
-    T(200, 342, "CONSIGNMENT NOTE", 10.5, al="c")
-    T(22, 398, "No.", 9); T(52, 398, d["lr_no"], 12, "Helvetica-Bold", INK, maxw=135)
-    T(200, 398, "DATE :", 9)
-    try:
-        dd = dt.date.fromisoformat(d["date"]).strftime("%d-%m-%Y")
-    except ValueError:
-        dd = d["date"]
-    T(255, 398, dd, 12, "Helvetica-Bold", INK)
-    # consignor / consignee
-    T(8, 468, "Consignor", 9.5); T(8, 531, "Consignee", 9.5)
-    for y in (469, 497, 534):
-        L(118, y, 755, y, 0.5, [1, 2])
-    for y_, who in ((462, "consignor"), (528, "consignee")):   # naam, aur GSTIN usi line par daayein
-        g_ = str(d.get(who + "_gst", "") or "").strip().upper()
-        T(125, y_, d[who], 13, "Helvetica-Bold", INK, maxw=420 if g_ else 620)
-        if g_:
-            T(752, y_, "GSTIN: " + g_, 11, "Helvetica-Bold", INK, "r", maxw=190)
-    # truck / from / to
-    for y1, y2, lab, val in [(415, 460, "Truck No. :", d["truck"]), (460, 505, "From", d["frm"]), (505, 543, "To :", d["to"])]:
-        R(765, y1, 1108, y2)
-        T(775, y2 - 17, lab, 9.5, "Helvetica-Bold")
-        T(865, y2 - 17, val, 13, "Helvetica-Bold", INK, maxw=235)
-    # table
-    R(3, 557, 1122, 880)
-    for x in (98, 200, 625, 812):
-        L(x, 557, x, 880)
-    L(718, 585, 718, 828); L(625, 828, 812, 828); L(938, 557, 938, 880); L(1083, 557, 1083, 880)
-    L(3, 636, 812, 636); L(625, 585, 1122, 585)
-    T(50, 612, "Packages", 8.5, "Helvetica-Bold", al="c"); T(149, 604, "Method", 8.5, "Helvetica-Bold", al="c"); T(149, 620, "of Packing", 8.5, "Helvetica-Bold", al="c")
-    T(412, 598, "DESCRIPTION (said to contain)", 9.5, "Helvetica-Bold", al="c")
-    T(718, 574, "WEIGHT", 9, "Helvetica-Bold", al="c"); T(671, 607, "Actual", 8.5, al="c"); T(765, 607, "Charged", 8.5, al="c")
-    T(1010, 577, "Rs.", 10, "Helvetica-Bold", al="c"); T(1102, 577, "Ps.", 10, "Helvetica-Bold", al="c")
-    freight, adv = num(d["freight"]), num(d["advance"])
-    total = freight
-    rows = [(585, 666, "Freight", d["freight"]), (666, 747, "Advance", d["advance"]),
-            (747, 828, "Balance", f"{total - adv:g}" if (total or adv) else ""), (828, 880, "Total", f"{total:g}" if total else "")]
-    for y1, y2, lab, val in rows:
-        L(812, y2, 1122, y2) if y2 < 880 else None
-        T(820, (y1 + y2) / 2 + 5, lab, 10)
-        T(1074, (y1 + y2) / 2 + 6, val, 12, "Helvetica-Bold", INK, "r", maxw=130)
-    # body values (multiple items)
-    items = d.get("items")
-    if items is None:
-        items = [{"packages": d.get("packages", ""), "packing": d.get("packing", ""), "descr": d.get("descr", "")}]
-    n = max(len(items), 1)
-    step = min(34, 190 / n)
-    y = 668
-    for it in items:
-        lines = [it["descr"]]
-        if n <= 4:
-            lines = simpleSplit(it["descr"], "Helvetica-Bold", 13, 405 * K)[:2] or [""]
-        T(50, y, it["packages"], 13, "Helvetica-Bold", INK, "c", maxw=85)
-        T(104, y, it["packing"], 11.5, "Helvetica-Bold", INK, maxw=90)
-        for k, ln in enumerate(lines):
-            T(212, y + k * 19, ln, 13 if n <= 6 else 11.5, "Helvetica-Bold", INK, maxw=405)
-        y += max(step, 19 * len(lines) + 8)
-    T(671, 668, wtxt(d, "weight"), 12, "Helvetica-Bold", INK, "c", maxw=86)
-    T(765, 668, wtxt(d, "cweight"), 12, "Helvetica-Bold", INK, "c", maxw=86)
-    T(718, 866, d["ftype"], 25, "Helvetica-Bold", INK, "c", maxw=170)   # TBB / To Pay / Paid: Weight ke dono column ke beech, sabse niche
-    # footer
-    # Invoice aur Value: label ke saamne chhota box, dono upar-neeche
-    T(5, 914, "Invoice", 9.5); R(62, 892, 330, 926)
-    T(70, 914, d.get("invoice", ""), 12, "Helvetica-Bold", INK, maxw=252)
-    T(5, 958, "Value", 9.5); R(62, 936, 330, 970)
-    T(70, 958, d["value"], 12, "Helvetica-Bold", INK, maxw=252)
-    try:    # QR code (LR details)
-        mat = qr_matrix(lr_qr_payload(d)); nq = len(mat); qs = 108.0; cq = qs / nq; qx, qy = 465, 893
-        c.setFillColorRGB(0, 0, 0)
-        for r_, row_ in enumerate(mat):
-            for k_, v_ in enumerate(row_):
-                if v_:
-                    c.rect(X(qx + k_ * cq), Y(qy + (r_ + 1) * cq), cq * K + 0.15, cq * K + 0.15, stroke=0, fill=1)
-        T(qx + qs / 2, 1016, "Scan to open LR", 7.5, "Helvetica-Bold", (0, 0, 0), "c")
-    except Exception:
-        pass
-    T(640, 968, "Signature of Booking Official ...............................................", 9.5)
-    if d.get("sign", True) and os.path.exists(SIGN):
-        c.drawImage(ImageReader(SIGN), X(805), Y(964), 205 * K, 76 * K, preserveAspectRatio=True, anchor="c", mask="auto")
-    T(5, 1000, "Goods accepted for carriage on the terms and conditions printed overleaf .", 8.5)
+    copies = lr_copy_list()   # 1 copy (bina naam) ya saari copies - user ki choice
+    for COPY in copies:   # har copy ka alag page: Consignee / Consignor / Driver / Transporter
+        c.setFillColorRGB(1, 1, 1); c.rect(0, 0, PW, PH, fill=1, stroke=0)   # safed LR
+        # header
+        T(16, 82, "GSTIN -: " + GSTIN, 13.5, "Helvetica-Bold")
+        T(570, 80, f"All Subject to {JURIS} Jurisdiction", 8, "Helvetica-Bold", al="c")
+        L(455, 84, 685, 84, 0.6)
+        for i, m in enumerate(MOBILES[:3]):
+            T(1100, 70 + i * 23, ("Mob.: " if i == 0 else "") + m, 14, "Helvetica-Bold", (0, 0, 0), "r")
+        if os.path.exists(LOGO):
+            c.drawImage(ImageReader(LOGO), X(14), Y(223), 140 * K, 134 * K, preserveAspectRatio=True, anchor="c", mask="auto")
+        T(570, 133, COMPANY, 40, "Helvetica-Bold", RED, "c", maxw=700)
+        T(570, 177, TAGLINE, 11, "Helvetica-Bold", al="c", maxw=760)
+        T(570, 200, ADDRESS, 10, "Helvetica-Bold", al="c", maxw=760)
+        if EMAIL:
+            T(570, 218, "E-Mail:-" + EMAIL, 10, "Helvetica-Bold", al="c")
+        L(0, 226, 1105, 226, 1.2)
+        # caution / insurance / notice
+        T(190, 250, "CAUTION", 9, "Helvetica-Bold", al="c")
+        para(10, 268, "This Consignment Will not be detained diverted re-routed re- booked without Consignee Bank's written Permssion. will be delivered at the destination", 6.5, 375, 10)
+        T(575, 246, "AT OWNER'S RISK", 9, "Helvetica-Bold", al="c")
+        R(396, 255, 752, 418)
+        T(575, 277, "INSURANCE", 9.5, "Helvetica-Bold", al="c")
+        for y, t in [(298, "The Customer has stated that"), (320, "He has not Insured the Consignment      OR"),
+                     (342, "He has insured the Consignment"), (364, "Company ............................................................"),
+                     (386, "Policy No. ......................................  Date ................"), (408, "Risk .......................................................................")]:
+            T(404, y, t, 8)
+        R(758, 265, 1105, 413)
+        T(932, 288, "NOTICE", 9, "Helvetica-Bold", al="c")
+        para(764, 302, "The Consignment Covered by this set of special Lorry Receipt from Shall be Stored at the Destination Under the Control of the Transport Operator and shall be delivered to or to the order of the Consignee Bank whole name is mentioned in the Lorry Receipt. It will under no circumstance be delivered to any one without the written authority from the Consignee Bank or its orderendorsed on the consignee copy or on a seperate latter of authority", 6, 336, 11)
+        # consignment note box
+        R(8, 310, 387, 425); L(8, 358, 387, 358)
+        T(200, 342, "CONSIGNMENT NOTE", 10.5, al="c")
+        T(22, 398, "No.", 9); T(52, 398, d["lr_no"], 12, "Helvetica-Bold", INK, maxw=135)
+        T(200, 398, "DATE :", 9)
+        try:
+            dd = dt.date.fromisoformat(d["date"]).strftime("%d-%m-%Y")
+        except ValueError:
+            dd = d["date"]
+        T(255, 398, dd, 12, "Helvetica-Bold", INK)
+        # consignor / consignee
+        T(8, 468, "Consignor", 9.5); T(8, 531, "Consignee", 9.5)
+        for y in (469, 497, 534):
+            L(118, y, 755, y, 0.5, [1, 2])
+        for y_, who in ((462, "consignor"), (528, "consignee")):   # naam, aur GSTIN usi line par daayein
+            g_ = str(d.get(who + "_gst", "") or "").strip().upper()
+            mw_ = 420 if g_ else 620
+            if who == "consignor":
+                # Consignor ki 2 dotted line hain: naam lamba ho to dusri line par bhi jaaye
+                nm_ = re.sub(r"\s+", " ", str(d[who] or "")).strip()
+                sz_ = 13
+                lines_ = simpleSplit(nm_, "Helvetica-Bold", sz_, mw_ * K) if nm_ else []
+                while len(lines_) > 2 and sz_ > 9:
+                    sz_ -= 0.5
+                    lines_ = simpleSplit(nm_, "Helvetica-Bold", sz_, mw_ * K)
+                if len(lines_) > 2:
+                    lines_ = [lines_[0], " ".join(lines_[1:])]
+                for k_, ln_ in enumerate(lines_[:2]):
+                    T(125, y_ + 30 * k_, ln_, sz_, "Helvetica-Bold", INK, maxw=mw_ if k_ == 0 else 620)
+            else:
+                T(125, y_, d[who], 13, "Helvetica-Bold", INK, maxw=mw_)
+            if g_:
+                T(752, y_, "GSTIN: " + g_, 11, "Helvetica-Bold", INK, "r", maxw=190)
+        # truck / from / to
+        for y1, y2, lab, val in [(415, 460, "Truck No. :", d["truck"]), (460, 505, "From", d["frm"]), (505, 543, "To :", d["to"])]:
+            R(765, y1, 1108, y2)
+            T(775, y2 - 17, lab, 9.5, "Helvetica-Bold")
+            T(865, y2 - 17, val, 13, "Helvetica-Bold", INK, maxw=235)
+        # table
+        R(3, 557, 1122, 880)
+        for x in (98, 200, 625, 812):
+            L(x, 557, x, 880)
+        L(718, 585, 718, 828); L(625, 828, 812, 828); L(938, 557, 938, 880); L(1083, 557, 1083, 880)
+        L(3, 636, 812, 636); L(625, 585, 1122, 585)
+        T(50, 612, "Packages", 8.5, "Helvetica-Bold", al="c"); T(149, 604, "Method", 8.5, "Helvetica-Bold", al="c"); T(149, 620, "of Packing", 8.5, "Helvetica-Bold", al="c")
+        T(412, 598, "DESCRIPTION (said to contain)", 9.5, "Helvetica-Bold", al="c")
+        T(718, 574, "WEIGHT", 9, "Helvetica-Bold", al="c"); T(671, 607, "Actual", 8.5, al="c"); T(765, 607, "Charged", 8.5, al="c")
+        T(1010, 577, "Rs.", 10, "Helvetica-Bold", al="c"); T(1102, 577, "Ps.", 10, "Helvetica-Bold", al="c")
+        freight, adv = num(d["freight"]), num(d["advance"])
+        total = freight
+        rows = [(585, 666, "Freight", d["freight"]), (666, 747, "Advance", d["advance"]),
+                (747, 828, "Balance", f"{total - adv:g}" if (total or adv) else ""), (828, 880, "Total", f"{total:g}" if total else "")]
+        for y1, y2, lab, val in rows:
+            L(812, y2, 1122, y2) if y2 < 880 else None
+            T(820, (y1 + y2) / 2 + 5, lab, 10)
+            T(1074, (y1 + y2) / 2 + 6, val, 12, "Helvetica-Bold", INK, "r", maxw=130)
+        # body values (multiple items)
+        items = d.get("items")
+        if items is None:
+            items = [{"packages": d.get("packages", ""), "packing": d.get("packing", ""), "descr": d.get("descr", "")}]
+        n = max(len(items), 1)
+        step = min(34, 190 / n)
+        y = 668
+        for it in items:
+            lines = [it["descr"]]
+            if n <= 4:
+                lines = simpleSplit(it["descr"], "Helvetica-Bold", 13, 405 * K)[:2] or [""]
+            T(50, y, it["packages"], 13, "Helvetica-Bold", INK, "c", maxw=85)
+            T(104, y, it["packing"], 11.5, "Helvetica-Bold", INK, maxw=90)
+            for k, ln in enumerate(lines):
+                T(212, y + k * 19, ln, 13 if n <= 6 else 11.5, "Helvetica-Bold", INK, maxw=405)
+            y += max(step, 19 * len(lines) + 8)
+        T(671, 668, wtxt(d, "weight"), 12, "Helvetica-Bold", INK, "c", maxw=86)
+        T(765, 668, wtxt(d, "cweight"), 12, "Helvetica-Bold", INK, "c", maxw=86)
+        T(718, 866, d["ftype"], 25, "Helvetica-Bold", INK, "c", maxw=170)   # TBB / To Pay / Paid: Weight ke dono column ke beech, sabse niche
+        # footer
+        # Invoice aur Value: label ke saamne chhota box, dono upar-neeche
+        T(5, 914, "Invoice", 9.5); R(62, 892, 330, 926)
+        T(70, 914, d.get("invoice", ""), 12, "Helvetica-Bold", INK, maxw=252)
+        T(5, 958, "Value", 9.5); R(62, 936, 330, 970)
+        T(70, 958, d["value"], 12, "Helvetica-Bold", INK, maxw=252)
+        # PO No.: QR ki purani jagah par label + box
+        # PO No. box: Invoice + Value dono box jitna ooncha (pehle se double), number beech mein
+        T(336, 936, "PO No.", 9.5); R(395, 892, 700, 970)
+        po_ = re.sub(r"\s+", " ", str(d.get("po_no", "") or "")).strip()
+        po_l = simpleSplit(po_, "Helvetica-Bold", 12 * K, 289 * K)[:2] if po_ else []
+        for i_, ln_ in enumerate(po_l):
+            T(403, (936 if len(po_l) == 1 else 925 + 22 * i_), ln_, 12, "Helvetica-Bold", INK, maxw=289)
+        try:    # QR code (LR details) - signature ke baad daayein kone mein
+            mat = qr_matrix(lr_qr_payload(d)); nq = len(mat); qs = 108.0; cq = qs / nq; qx, qy = 1030, 893
+            c.setFillColorRGB(0, 0, 0)
+            for r_, row_ in enumerate(mat):
+                for k_, v_ in enumerate(row_):
+                    if v_:
+                        c.rect(X(qx + k_ * cq), Y(qy + (r_ + 1) * cq), cq * K + 0.15, cq * K + 0.15, stroke=0, fill=1)
+            T(qx + qs / 2, 1016, "Scan to open LR", 7.5, "Helvetica-Bold", (0, 0, 0), "c")
+        except Exception:
+            pass
+        T(712, 968, "Signature of Booking Official .........................", 9.5)
+        if d.get("sign", True) and os.path.exists(SIGN):
+            c.drawImage(ImageReader(SIGN), X(790), Y(964), 205 * K, 76 * K, preserveAspectRatio=True, anchor="c", mask="auto")
+        T(5, 1000, "Goods accepted for carriage on the terms and conditions printed overleaf .", 8.5)
+        if COPY:
+            cw = stringWidth(COPY, "Helvetica-Bold", 10) / K + 40
+            c.setStrokeColorRGB(*RED); c.setLineWidth(1.2)
+            c.roundRect(X(570 - cw / 2), Y(62), cw * K, 26 * K, 4, stroke=1, fill=0)
+            T(570, 55, COPY, 10, "Helvetica-Bold", RED, al="c")
+        c.showPage()
     c.save()
     return buf.getvalue()
 '''
@@ -923,6 +981,7 @@ def edit_lr_cb(d):
     gm = gst_master()
     ss["f_cnor_gst"] = d.get("consignor_gst") or gm.get(_pkey(d.get("consignor")), "")
     ss["f_cnee_gst"] = d.get("consignee_gst") or gm.get(_pkey(d.get("consignee")), "")
+    ss["f_po"] = d.get("po_no", "")
     try:
         ss["f_date"] = dt.date.fromisoformat(str(d.get("date")))
     except ValueError:
@@ -939,7 +998,7 @@ def reset_form():
     for k in KEYS:
         st.session_state["f_" + k] = ""
     st.session_state["f_ftype"] = "TBB"
-    st.session_state["f_cnor_gst"] = ""; st.session_state["f_cnee_gst"] = ""
+    st.session_state["f_cnor_gst"] = ""; st.session_state["f_cnee_gst"] = ""; st.session_state["f_po"] = ""
     st.session_state["spoken"] = ""
     st.session_state["last_audio"] = None
     # mic recording aur upload ki hui file bhi hatao: naya key = naya khaali widget
@@ -1316,14 +1375,14 @@ def make_bill_pdf(d, b):
             T(9, 618, "Amount of tax subject to Reverse Charge", 7.5)
 
     # --- declaration + sign ---
-    T(9, 724, "Declaration", 5.8); L(9, 726, 39, 726, 0.4)
-    T(9, 734, "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.", 7, maxw=X1 - 16)
-    L(X0, 738, X1, 738); L(285, 738, 285, BOT)
-    T(12, 748, "Customer's Seal and Signature", 7.5)
-    T(X1 - 18, 749, f"For {COMPANY.upper()}", 7, "Helvetica-Bold", "r", maxw=X1 - 300, col=ORANGE)
-    if b.get("sign", True) and os.path.exists(SIGN):
+    T(9, 694, "Declaration", 5.8); L(9, 696, 39, 696, 0.4)
+    T(9, 705, "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.", 7, maxw=X1 - 16)
+    L(X0, 712, X1, 712); L(285, 712, 285, BOT)
+    T(12, 722, "Customer's Seal and Signature", 7.5)
+    T(X1 - 18, 723, f"For {COMPANY.upper()}", 7, "Helvetica-Bold", "r", maxw=X1 - 300, col=ORANGE)
+    if b.get("sign", True) and os.path.exists(SIGN):   # digital signature - bada aur saaf
         try:
-            c.drawImage(ImageReader(SIGN), X1 - 130, Y(771), 110, 20, preserveAspectRatio=True, anchor="c", mask="auto")
+            c.drawImage(ImageReader(SIGN), X1 - 175, Y(767), 150, 40, preserveAspectRatio=True, anchor="c", mask="auto")
         except Exception:
             pass
     T(X1 - 24, 775, "Authorised Signatory", 7, al="r")
@@ -1616,7 +1675,8 @@ def reg_rows(include_saved=True):
         try:
             for x in lr_all():
                 out.append({"date": str(x.get("date", "")), "lr_no": x["lr_no"], "consignor": x.get("consignor", ""),
-                            "consignee": x.get("consignee", ""), "truck": x.get("truck", ""), "src": "Software"})
+                            "consignee": x.get("consignee", ""), "frm": x.get("frm", ""), "to": x.get("to", ""),
+                            "truck": x.get("truck", ""), "src": "Software"})
                 seen.add(_norm_no(x["lr_no"]))
         except Exception:
             pass
@@ -1631,6 +1691,22 @@ def reg_rows(include_saved=True):
             return (dt.date.max, r["lr_no"])
     return sorted(out, key=k)
 
+def _xl_wrap_row(ws, r, cols_widths, base=18):
+    """Lambe naam (jaise ek se zyada Consignor) agli line mein aa jaayein: wrap + row ki oonchai badhao."""
+    import textwrap
+    from openpyxl.styles import Alignment
+    lines = 1
+    for col, w in cols_widths:
+        c = ws.cell(r, col)
+        txt = str(c.value or "")
+        if not txt:
+            continue
+        c.alignment = Alignment(horizontal=c.alignment.horizontal, vertical="center", wrap_text=True, indent=c.alignment.indent)
+        cpl = max(4, int(w * 1.05) - 2)   # Arial 10 mein lagbhag itne akshar ek line mein
+        n = sum(max(1, len(textwrap.wrap(part, cpl))) for part in txt.split("\n"))
+        lines = max(lines, n)
+    ws.row_dimensions[r].height = max(base, 13.5 * lines + 4)
+
 def reg_xlsx(rows, period=""):
     """LR Register ki professional Excel (company naam, address, GSTIN ke saath)."""
     from openpyxl import Workbook
@@ -1640,13 +1716,16 @@ def reg_xlsx(rows, period=""):
     thin = Side(style="thin", color="9E9E9E"); box = Border(left=thin, right=thin, top=thin, bottom=thin)
     F = lambda **k: Font(name="Arial", **k)
     wb = Workbook(); ws = wb.active; ws.title = "LR Register"
-    for col, w in zip("ABCDEF", (7, 13, 13, 36, 36, 16)):
+    HEADS = ["SN", "Date", "LR Number", "Name of Consignor", "Name of Consignee", "From", "To", "Truck Number"]
+    KEYS_ = [None, "date", "lr_no", "consignor", "consignee", "frm", "to", "truck"]
+    COLS = "ABCDEFGH"; LC = COLS[len(HEADS) - 1]; CENTER = (1, 2, 3, 8)
+    for col, w in zip(COLS, (6, 12, 12, 32, 32, 16, 16, 15)):
         ws.column_dimensions[col].width = w
     def band(row, text, size, color, bold=True, fill=None, h=None):
-        ws.merge_cells(f"A{row}:F{row}"); c = ws[f"A{row}"]; c.value = text
+        ws.merge_cells(f"A{row}:{LC}{row}"); c = ws[f"A{row}"]; c.value = text
         c.font = F(size=size, bold=bold, color=color); c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         if fill:
-            for col in "ABCDEF":
+            for col in COLS:
                 ws[f"{col}{row}"].fill = PatternFill("solid", fgColor=fill)
         if h:
             ws.row_dimensions[row].height = h
@@ -1657,7 +1736,7 @@ def reg_xlsx(rows, period=""):
     band(4, "LR REGISTER" + (f"   ({period})" if period else ""), 13, "FFFFFF", fill=BLUE, h=24)
     ws.row_dimensions[5].height = 6
     HDR, FIRST = 6, 7
-    for i, h in enumerate(["SN", "Date", "LR Number", "Name of Consignor", "Name of Consignee", "Truck Number"]):
+    for i, h in enumerate(HEADS):
         c = ws.cell(HDR, i + 1, h)
         c.font = F(size=10.5, bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor=ORANGE)
         c.alignment = Alignment(horizontal="center", vertical="center"); c.border = box
@@ -1673,23 +1752,27 @@ def reg_xlsx(rows, period=""):
                 ws.cell(r, 2, dt.date.fromisoformat(str(x.get("date"))))
             except ValueError:
                 ws.cell(r, 2, str(x.get("date") or ""))
-            for col, k in ((3, "lr_no"), (4, "consignor"), (5, "consignee"), (6, "truck")):
-                ws.cell(r, col, str(x.get(k) or ""))
+            for col in range(3, len(HEADS) + 1):
+                ws.cell(r, col, str(x.get(KEYS_[col - 1]) or ""))
         else:
             ws.cell(r, 1, f'=IF(C{r}="","",MAX($A${FIRST}:A{r - 1})+1)')
-        for col in range(1, 7):
+        for col in range(1, len(HEADS) + 1):
             c = ws.cell(r, col); c.border = box; c.font = F(size=10)
-            c.alignment = Alignment(horizontal="center" if col in (1, 2, 3, 6) else "left", vertical="center", indent=0 if col in (1, 2, 3, 6) else 1)
+            c.alignment = Alignment(horizontal="center" if col in CENTER else "left", vertical="center", indent=0 if col in CENTER else 1)
             if n % 2:
                 c.fill = PatternFill("solid", fgColor=BAND)
-        ws.cell(r, 2).number_format = "dd-mm-yyyy"; ws.cell(r, 3).number_format = "@"; ws.cell(r, 6).number_format = "@"
+            if col >= 3:
+                c.number_format = "@"
+        ws.cell(r, 2).number_format = "dd-mm-yyyy"
         ws.row_dimensions[r].height = 18
+        if n < len(rows):
+            _xl_wrap_row(ws, r, [(4, 32), (5, 32), (6, 16), (7, 16), (8, 15)])
     dv = DataValidation(type="date", operator="greaterThan", formula1="DATE(2000,1,1)", allow_blank=True, showErrorMessage=True,
                         errorTitle="Date galat hai", error="Date dd-mm-yyyy mein likhein, jaise 10-12-2026")
     ws.add_data_validation(dv); dv.add(f"B{FIRST}:B{LAST}")
-    ws.freeze_panes = f"A{FIRST}"; ws.auto_filter.ref = f"A{HDR}:F{LAST}"
-    ws.print_title_rows = f"{HDR}:{HDR}"; ws.print_area = f"A1:F{LAST}"
-    ws.page_setup.orientation = "portrait"; ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.freeze_panes = f"A{FIRST}"; ws.auto_filter.ref = f"A{HDR}:{LC}{LAST}"
+    ws.print_title_rows = f"{HDR}:{HDR}"; ws.print_area = f"A1:{LC}{LAST}"
+    ws.page_setup.orientation = "landscape"; ws.page_setup.paperSize = ws.PAPERSIZE_A4
     ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = 0; ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.print_options.horizontalCentered = True
     ws.page_margins.left = ws.page_margins.right = 0.4; ws.page_margins.top = 0.5; ws.page_margins.bottom = 0.6
@@ -1709,11 +1792,12 @@ def _reg_add_cb():
         ss["rgmsg"] = ("error", f"LR {no} pehle se register mein hai. Dobara nahi joda."); return
     rows = reg_manual()
     rows.append({"date": str(ss["rg_date"]), "lr_no": no, "consignor": str(ss.get("rg_cnor", "")).strip(),
-                 "consignee": str(ss.get("rg_cnee", "")).strip(), "truck": str(ss.get("rg_truck", "")).strip().upper()})
+                 "consignee": str(ss.get("rg_cnee", "")).strip(), "frm": str(ss.get("rg_frm", "")).strip(),
+                 "to": str(ss.get("rg_place_to", "")).strip(), "truck": str(ss.get("rg_truck", "")).strip().upper()})
     try:
         reg_manual_save(rows)
         ss["rgmsg"] = ("success", f"LR {no} register mein jud gayi.")
-        for k in ("rg_lr", "rg_cnor", "rg_cnee", "rg_truck"):
+        for k in ("rg_lr", "rg_cnor", "rg_cnee", "rg_frm", "rg_place_to", "rg_truck"):
             ss[k] = ""
     except Exception as e:
         ss["rgmsg"] = ("error", f"Save nahi hua: {e}")
@@ -1736,6 +1820,8 @@ def register_page():
         b.text_input("LR Number", key="rg_lr")
         a.text_input("Name of Consignor", key="rg_cnor")
         b.text_input("Name of Consignee", key="rg_cnee")
+        a.text_input("From", key="rg_frm")
+        b.text_input("To", key="rg_place_to")
         a.text_input("Truck Number", key="rg_truck")
         st.form_submit_button("➕ Register mein jodein", type="primary", use_container_width=True, on_click=_reg_add_cb)
     if "rgmsg" in ss:
@@ -1761,7 +1847,8 @@ def register_page():
     if rows:
         import pandas as pd
         st.dataframe(pd.DataFrame([{"SN": i + 1, "Date": fmt_d(r["date"]), "LR Number": r["lr_no"], "Name of Consignor": r["consignor"],
-                                    "Name of Consignee": r["consignee"], "Truck Number": r["truck"], "Kahan se": r["src"]}
+                                    "Name of Consignee": r["consignee"], "From": r.get("frm", ""), "To": r.get("to", ""),
+                                    "Truck Number": r["truck"], "Kahan se": r["src"]}
                                    for i, r in enumerate(rows)]), hide_index=True, use_container_width=True)
     period = f"{d_from.strftime('%d-%m-%Y')} to {d_to.strftime('%d-%m-%Y')}" if rows else ""
     st.download_button("📥 Excel Register download karein", reg_xlsx(rows, period),
@@ -1773,6 +1860,280 @@ def register_page():
         with st.expander("🗑️ Form se jodi galat entry hatayein"):
             pick = st.selectbox("Kaunsi entry?", manual, format_func=lambda r: f"{r['lr_no']} | {fmt_d(r['date'])} | {r['consignor']} → {r['consignee']}", key="rg_del")
             st.button("Hatayein", on_click=_reg_del_cb, args=(pick["idx"],))
+
+def saved_bills_page():
+    ss = st.session_state
+    st.subheader("🗂️ Saved Bills")
+    try:
+        rows = [r for r in lr_all() if (r.get("bill") or {}).get("inv_no")]
+    except Exception as e:
+        st.error(f"Bills nahi mil paye: {e}"); return
+    if not rows:
+        st.info("Abhi koi bill save nahi hua. LR ka bill '🧾 Bill' section se banayein."); return
+    def bdate(r):
+        try:
+            return dt.date.fromisoformat(str(r["bill"].get("inv_date")))
+        except ValueError:
+            return None
+    q = st.text_input("🔍 Dhoondhein (Invoice No / Party / GSTIN / LR No / Truck)", key="sb_q").strip().lower()
+    ds = [x for x in (bdate(r) for r in rows) if x]
+    f1, f2 = st.columns(2)
+    d_from = f1.date_input("Kab se", value=min(ds) if ds else dt.date.today(), format="DD-MM-YYYY", key="sb_from")
+    d_to = f2.date_input("Kab tak", value=max(ds + [dt.date.today()]), format="DD-MM-YYYY", key="sb_to")
+    def keep(r):
+        b = r["bill"]; dd = bdate(r)
+        if dd and not (d_from <= dd <= d_to):
+            return False
+        hay = " ".join(str(x) for x in (b.get("inv_no"), b.get("buyer"), b.get("buyer_gstin"), r["lr_no"], b.get("vehicle"), r.get("truck"))).lower()
+        return q in hay if q else True
+    shown = sorted([r for r in rows if keep(r)], key=lambda r: (bdate(r) or dt.date.min, str(r["bill"].get("inv_no"))), reverse=True)
+    tot_t = tot_g = 0.0
+    table = []
+    for r in shown:
+        b = r["bill"]; rate, igst, taxable, tax, grand = tax_calc(b)
+        tot_t += taxable; tot_g += grand
+        table.append({"Invoice No": b.get("inv_no"), "Date": fmt_d(b.get("inv_date")), "LR No": r["lr_no"],
+                      "Party (Bill to)": b.get("buyer"), "GSTIN": b.get("buyer_gstin", ""),
+                      "GST": TAX_OPTS.get(tax_mode(b.get("tax")), ""), "Amount": inr(taxable),
+                      "Tax (RCM)": inr(tax) if tax else "", "Bill Total": inr(grand)})
+    st.write(f"**{len(shown)} bill**  |  Amount: Rs {inr(tot_t)}  |  Bill Total: Rs {inr(tot_g)}")
+    if not shown:
+        st.info("In filters mein koi bill nahi mila."); return
+    import pandas as pd
+    st.dataframe(pd.DataFrame(table), hide_index=True, use_container_width=True)
+    idx = st.selectbox("Bill chunein", range(len(shown)), key="sb_pick",
+                       format_func=lambda i: f"{shown[i]['bill'].get('inv_no')} | {shown[i]['bill'].get('buyer')} | LR {shown[i]['lr_no']} | Rs {table[i]['Bill Total']}")
+    r = shown[idx]; b = r["bill"]
+    try:
+        pdf = make_bill_pdf(r, b)
+    except Exception as e:
+        st.error(f"Bill PDF nahi bani: {e}"); return
+    c1, c2 = st.columns(2)
+    c1.button("✏️ Bill kholein / badlein", type="primary", use_container_width=True, on_click=open_bill_cb, args=(r["lr_no"],))
+    c2.download_button("📄 Bill PDF download", pdf, file_name=bill_pdf_name(r, b), mime="application/pdf", use_container_width=True)
+    p1, p2 = st.columns(2)
+    with p1:
+        print_button(pdf, f"🖨️ Bill {b.get('inv_no', '')} Print", "sbp")
+    with p2:
+        try:
+            print_button(make_pdf(r), f"🖨️ LR {r['lr_no']} Print", "sbl")
+        except Exception:
+            pass
+    with st.expander("👁️ Bill ka preview"):
+        try:
+            st.image(pdf_to_png(pdf), use_container_width=True)
+        except Exception as e:
+            st.caption(f"Preview nahi bana: {e}")
+
+# ---------- REPORTS: din-wise / mahine-wise LR report (screen + Excel) ----------
+def _lr_date(r):
+    try:
+        return dt.date.fromisoformat(str(r.get("date")))
+    except ValueError:
+        return None
+
+def report_data(d_from, d_to):
+    rows = []
+    for r in lr_all():
+        dd = _lr_date(r)
+        if dd and d_from <= dd <= d_to:
+            rows.append(r)
+    return sorted(rows, key=lambda r: (_lr_date(r), str(r["lr_no"])))
+
+def _months(d_from, d_to):
+    out, y, m = [], d_from.year, d_from.month
+    while (y, m) <= (d_to.year, d_to.month):
+        out.append(dt.date(y, m, 1)); m += 1
+        if m == 13:
+            y, m = y + 1, 1
+    return out
+
+def report_xlsx(rows, d_from, d_to):
+    """3 sheet: Day-wise, Month-wise (dono formulas se LR Details par), aur LR Details."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+    ORANGE, BLUE, BAND, TOT = "E65100", "0D47A1", "F7F9FC", "FFF3E0"
+    thin = Side(style="thin", color="9E9E9E"); box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    F = lambda **k: Font(name="Arial", **k)
+    MONEY = '#,##0.00;-#,##0.00;"-"'; CNT = '0;-0;"-"'
+    period = f"{d_from.strftime('%d-%m-%Y')} to {d_to.strftime('%d-%m-%Y')}"
+    wb = Workbook()
+
+    def header(ws, title, ncol, widths):
+        cols = [chr(65 + i) for i in range(ncol)]; lc = cols[-1]
+        for col, w in zip(cols, widths):
+            ws.column_dimensions[col].width = w
+        def band(row, text, size, color, bold=True, fill=None, h=None):
+            ws.merge_cells(f"A{row}:{lc}{row}"); c = ws[f"A{row}"]; c.value = text
+            c.font = F(size=size, bold=bold, color=color); c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            if fill:
+                for col in cols:
+                    ws[f"{col}{row}"].fill = PatternFill("solid", fgColor=fill)
+            if h:
+                ws.row_dimensions[row].height = h
+        band(1, cfg("COMPANY_NAME", "Transport Company").upper(), 16, ORANGE, h=26)
+        band(2, cfg("COMPANY_ADDRESS").replace("\n", ", "), 9.5, "333333", bold=False, h=15)
+        info = [x for x in (f"GSTIN: {cfg('GSTIN')}" if cfg("GSTIN") else "", f"Mob: {cfg('MOBILES')}" if cfg("MOBILES") else "") if x]
+        band(3, "     |     ".join(info), 9, "333333", bold=False, h=15)
+        band(4, f"{title}   ({period})", 12.5, "FFFFFF", fill=BLUE, h=22)
+        ws.row_dimensions[5].height = 6
+        ws.sheet_view.showGridLines = False
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4; ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True; ws.print_options.horizontalCentered = True
+        ws.page_margins.left = ws.page_margins.right = 0.4
+        ws.oddFooter.center.text = "Page &P of &N"; ws.oddFooter.right.text = cfg("COMPANY_NAME"); ws.oddFooter.right.size = 8
+        return cols
+
+    def head_row(ws, heads, r=6):
+        for i, h in enumerate(heads):
+            c = ws.cell(r, i + 1, h); c.font = F(size=10, bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor=ORANGE); c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True); c.border = box
+        ws.row_dimensions[r].height = 30
+
+    def style_row(ws, r, n, ncol, center=(), fmt=None, total=False):
+        for col in range(1, ncol + 1):
+            c = ws.cell(r, col); c.border = box; c.font = F(size=10, bold=total)
+            c.alignment = Alignment(horizontal="center" if col in center else ("right" if fmt and col in fmt else "left"), vertical="center", indent=0 if (col in center or (fmt and col in fmt)) else 1)
+            if total:
+                c.fill = PatternFill("solid", fgColor=TOT)
+            elif n % 2:
+                c.fill = PatternFill("solid", fgColor=BAND)
+            if fmt and col in fmt:
+                c.number_format = fmt[col]
+
+    # ---- LR Details (pehle bana lete hain, baaki sheet isse formulas lete hain) ----
+    det = wb.active; det.title = "LR Details"
+    wd = header(det, "LR DETAILS", 13, (6, 11, 11, 26, 26, 13, 13, 13, 11, 10, 13, 13, 13))
+    head_row(det, ["SN", "Date", "LR Number", "Consignor", "Consignee", "From", "To", "Truck No.", "Weight", "Freight Type",
+                   "Freight (Rs)", "Advance (Rs)", "Balance (Rs)"])
+    FIRST = 7
+    for n, r in enumerate(rows):
+        i = FIRST + n
+        vals = [n + 1, _lr_date(r), str(r["lr_no"]), r.get("consignor", ""), r.get("consignee", ""), r.get("frm", ""), r.get("to", ""),
+                r.get("truck", ""), wtxt(r), r.get("ftype", ""), num(r.get("freight")), num(r.get("advance"))]
+        for col, v in enumerate(vals, 1):
+            det.cell(i, col, v)
+        det.cell(i, 13, f"=K{i}-L{i}")
+        style_row(det, i, n, 13, center=(1, 2, 3, 8, 10), fmt={11: MONEY, 12: MONEY, 13: MONEY})
+        det.cell(i, 2).number_format = "dd-mm-yyyy"
+        _xl_wrap_row(det, i, [(4, 26), (5, 26), (6, 13), (7, 13), (8, 13), (9, 11)])
+    last = FIRST + max(len(rows), 1) - 1
+    tr = last + 1
+    det.cell(tr, 1, "Total"); det.merge_cells(f"A{tr}:J{tr}")
+    for col, L in ((11, "K"), (12, "L"), (13, "M")):
+        det.cell(tr, col, f"=SUM({L}{FIRST}:{L}{last})")
+    style_row(det, tr, 0, 13, center=(1,), fmt={11: MONEY, 12: MONEY, 13: MONEY}, total=True)
+    det.freeze_panes = f"A{FIRST}"; det.auto_filter.ref = f"A6:M{last}"; det.print_title_rows = "6:6"
+    det.page_setup.orientation = "landscape"
+    RNG = lambda col: f"'LR Details'!${col}${FIRST}:${col}${last}"
+
+    # ---- Day-wise ----
+    dw = wb.create_sheet("Day-wise", 0)
+    header(dw, "DAY-WISE LR REPORT", 7, (6, 13, 12, 10, 16, 16, 16))
+    head_row(dw, ["SN", "Date", "Day", "No. of LR", "Freight (Rs)", "Advance (Rs)", "Balance (Rs)"])
+    days = [d_from + dt.timedelta(days=k) for k in range((d_to - d_from).days + 1)]
+    for n, day in enumerate(days):
+        i = FIRST + n
+        dw.cell(i, 1, n + 1); dw.cell(i, 2, day); dw.cell(i, 3, day.strftime("%A"))
+        dw.cell(i, 4, f"=COUNTIFS({RNG('B')},B{i})")
+        dw.cell(i, 5, f"=SUMIFS({RNG('K')},{RNG('B')},B{i})")
+        dw.cell(i, 6, f"=SUMIFS({RNG('L')},{RNG('B')},B{i})")
+        dw.cell(i, 7, f"=E{i}-F{i}")
+        style_row(dw, i, n, 7, center=(1, 2, 3, 4), fmt={4: CNT, 5: MONEY, 6: MONEY, 7: MONEY})
+        dw.cell(i, 2).number_format = "dd-mm-yyyy"
+    dl = FIRST + len(days) - 1; t = dl + 1
+    dw.cell(t, 1, "Total"); dw.merge_cells(f"A{t}:C{t}")
+    for col, L in ((4, "D"), (5, "E"), (6, "F"), (7, "G")):
+        dw.cell(t, col, f"=SUM({L}{FIRST}:{L}{dl})")
+    style_row(dw, t, 0, 7, center=(1, 4), fmt={4: CNT, 5: MONEY, 6: MONEY, 7: MONEY}, total=True)
+    dw.freeze_panes = f"A{FIRST}"; dw.print_title_rows = "6:6"; dw.page_setup.orientation = "portrait"
+
+    # ---- Month-wise ----
+    mw = wb.create_sheet("Month-wise", 1)
+    header(mw, "MONTH-WISE LR REPORT", 6, (6, 16, 10, 17, 17, 17))
+    head_row(mw, ["SN", "Month", "No. of LR", "Freight (Rs)", "Advance (Rs)", "Balance (Rs)"])
+    months = _months(d_from, d_to)
+    for n, m1 in enumerate(months):
+        i = FIRST + n
+        nxt = dt.date(m1.year + (m1.month == 12), m1.month % 12 + 1, 1)
+        lo, hi = max(m1, d_from), min(nxt - dt.timedelta(days=1), d_to)
+        mw.cell(i, 1, n + 1); mw.cell(i, 2, m1.strftime("%B %Y"))
+        cond = f'{RNG("B")},">="&DATE({lo.year},{lo.month},{lo.day}),{RNG("B")},"<="&DATE({hi.year},{hi.month},{hi.day})'
+        mw.cell(i, 3, f"=COUNTIFS({cond})")
+        mw.cell(i, 4, f"=SUMIFS({RNG('K')},{cond})")
+        mw.cell(i, 5, f"=SUMIFS({RNG('L')},{cond})")
+        mw.cell(i, 6, f"=D{i}-E{i}")
+        style_row(mw, i, n, 6, center=(1, 2, 3), fmt={3: CNT, 4: MONEY, 5: MONEY, 6: MONEY})
+    ml = FIRST + len(months) - 1; t = ml + 1
+    mw.cell(t, 1, "Total"); mw.merge_cells(f"A{t}:B{t}")
+    for col, L in ((3, "C"), (4, "D"), (5, "E"), (6, "F")):
+        mw.cell(t, col, f"=SUM({L}{FIRST}:{L}{ml})")
+    style_row(mw, t, 0, 6, center=(1, 3), fmt={3: CNT, 4: MONEY, 5: MONEY, 6: MONEY}, total=True)
+    mw.freeze_panes = f"A{FIRST}"; mw.page_setup.orientation = "portrait"
+    wb.active = 0
+    buf = io.BytesIO(); wb.save(buf)
+    return buf.getvalue()
+
+def reports_page():
+    import pandas as pd
+    st.subheader("📊 LR Reports")
+    today = dt.date.today()
+    fy0 = today.year if today.month >= 4 else today.year - 1
+    mode = st.radio("Kis samay ki report?", ["Is mahina", "Mahina chunein", "Financial year", "Apni dates"], horizontal=True, key="rp_mode")
+    if mode == "Is mahina":
+        d_from, d_to = today.replace(day=1), today
+    elif mode == "Mahina chunein":
+        opts = []
+        y, m = today.year, today.month
+        for _ in range(24):
+            opts.append(dt.date(y, m, 1)); m -= 1
+            if m == 0:
+                y, m = y - 1, 12
+        m1 = st.selectbox("Mahina", opts, format_func=lambda x: x.strftime("%B %Y"), key="rp_month")
+        nxt = dt.date(m1.year + (m1.month == 12), m1.month % 12 + 1, 1)
+        d_from, d_to = m1, min(nxt - dt.timedelta(days=1), today) if m1 <= today else nxt - dt.timedelta(days=1)
+    elif mode == "Financial year":
+        fy = st.selectbox("Financial year", [fy0 - k for k in range(5)], format_func=lambda y: f"{y}-{str(y + 1)[2:]} (Apr {y} - Mar {y + 1})", key="rp_fy")
+        d_from, d_to = dt.date(fy, 4, 1), min(dt.date(fy + 1, 3, 31), today)
+    else:
+        c1, c2 = st.columns(2)
+        d_from = c1.date_input("Kab se", value=today.replace(day=1), format="DD-MM-YYYY", key="rp_from")
+        d_to = c2.date_input("Kab tak", value=today, format="DD-MM-YYYY", key="rp_to")
+        if d_to < d_from:
+            st.error("'Kab tak' ki date 'Kab se' ke baad honi chahiye."); return
+    try:
+        rows = report_data(d_from, d_to)
+    except Exception as e:
+        st.error(f"LR nahi mil paye: {e}"); return
+    fr = sum(num(r.get("freight")) for r in rows); adv = sum(num(r.get("advance")) for r in rows)
+    st.caption(f"{d_from.strftime('%d-%m-%Y')} se {d_to.strftime('%d-%m-%Y')}")
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Kul LR", len(rows)); k2.metric("Freight", f"₹ {inr(fr)}"); k3.metric("Advance", f"₹ {inr(adv)}"); k4.metric("Balance", f"₹ {inr(fr - adv)}")
+    if not rows:
+        st.info("Is samay mein koi LR nahi bani.")
+    t1, t2, t3 = st.tabs(["📅 Day-wise", "🗓️ Month-wise", "📄 LR list"])
+    with t1:
+        by = {}
+        for r in rows:
+            g = by.setdefault(_lr_date(r), [0, 0.0, 0.0]); g[0] += 1; g[1] += num(r.get("freight")); g[2] += num(r.get("advance"))
+        st.dataframe(pd.DataFrame([{"Date": dd.strftime("%d-%m-%Y"), "Day": dd.strftime("%A"), "No. of LR": v[0],
+                                    "Freight": inr(v[1]), "Advance": inr(v[2]), "Balance": inr(v[1] - v[2])}
+                                   for dd, v in sorted(by.items())]), hide_index=True, use_container_width=True)
+        st.caption("Screen par sirf LR wale din. Excel mein poore samay ka har din aata hai.")
+    with t2:
+        bm = {}
+        for r in rows:
+            k = _lr_date(r).replace(day=1); g = bm.setdefault(k, [0, 0.0, 0.0]); g[0] += 1; g[1] += num(r.get("freight")); g[2] += num(r.get("advance"))
+        st.dataframe(pd.DataFrame([{"Month": k.strftime("%B %Y"), "No. of LR": v[0], "Freight": inr(v[1]), "Advance": inr(v[2]),
+                                    "Balance": inr(v[1] - v[2])} for k, v in sorted(bm.items())]), hide_index=True, use_container_width=True)
+    with t3:
+        st.dataframe(pd.DataFrame([{"Date": _lr_date(r).strftime("%d-%m-%Y"), "LR No": r["lr_no"], "Consignor": r.get("consignor", ""),
+                                    "Consignee": r.get("consignee", ""), "From": r.get("frm", ""), "To": r.get("to", ""),
+                                    "Truck": r.get("truck", ""), "Freight": inr(num(r.get("freight")))} for r in rows]),
+                     hide_index=True, use_container_width=True)
+    st.download_button("📥 Excel Report download karein (Day-wise + Month-wise + LR Details)", report_xlsx(rows, d_from, d_to),
+                       file_name=f"LR_Report_{d_from.strftime('%d-%m-%Y')}_to_{d_to.strftime('%d-%m-%Y')}.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary", use_container_width=True)
 
 # ---------- Password (login ID nahi, sirf password) ----------
 import secrets as _secrets
@@ -1879,7 +2240,7 @@ login_gate()
 init()   # yahan, taaki saare helper functions pehle ban chuke hon (warna agla LR number galat aata tha)
 st.title("🚚 Bolkar LR Bharein")
 st.caption(cfg("COMPANY_NAME"))
-MENU = ["Naya LR", "Saved LR", "🧾 Bill", "📒 LR Register", "Company Details", "🔐 Password"]
+MENU = ["Naya LR", "Saved LR", "🧾 Bill", "🗂️ Saved Bills", "📒 LR Register", "📊 Reports", "Company Details", "🔐 Password"]
 page = st.radio("Menu", MENU, horizontal=True, key="page", label_visibility="collapsed")
 
 if page == "🔐 Password":
@@ -1910,8 +2271,14 @@ if page == "🔐 Password":
 if page == "🧾 Bill":
     bill_page()
 
+if page == "🗂️ Saved Bills":
+    saved_bills_page()
+
 if page == "📒 LR Register":
     register_page()
+
+if page == "📊 Reports":
+    reports_page()
 
 
 if page == "Naya LR":
@@ -1969,6 +2336,7 @@ if page == "Naya LR":
     c1, c2 = st.columns(2)
     c1.text_input("Value", key="f_value")
     c2.text_input("Invoice Number (ek se zyada ho to comma se alag karein)", key="f_invoice")
+    c1.text_input("PO Number", key="f_po", placeholder="Purchase Order no. (na ho to khaali)")
     tot = num(st.session_state["f_freight"])
     st.write(f"**Total: Rs {tot:g}  |  Balance: Rs {tot - num(st.session_state['f_advance']):g}**")
 
@@ -1982,6 +2350,8 @@ if page == "Naya LR":
     d["ftype"] = st.session_state["f_ftype"]; d["date"] = str(st.session_state["f_date"])
     d["consignor_gst"] = str(st.session_state["f_cnor_gst"]).strip().upper()
     d["consignee_gst"] = str(st.session_state["f_cnee_gst"]).strip().upper()
+    d["po_no"] = str(st.session_state.get("f_po", "")).strip()
+    copy_choice("ncopy_new")
     b1, b2, b3 = st.columns(3)
     editing = st.session_state.get("edit_lr")
     b1.button("💾 Update LR" if editing else "💾 Save LR", use_container_width=True, on_click=save_current, args=(d,))
@@ -2045,6 +2415,7 @@ if page == "Saved LR":
                       on_click=edit_lr_cb, args=(shown[idx],))
             e2.button("🧾 Bill dekhein" if shown[idx].get("bill") else "🧾 Is LR ka Bill banayein", use_container_width=True,
                       on_click=open_bill_cb, args=(shown[idx]["lr_no"],))
+            copy_choice("ncopy_saved")
             p1, p2 = st.columns(2)
             with p1:
                 try:
@@ -2067,6 +2438,7 @@ if page == "Company Details":
               ("COMPANY_ADDRESS", "Poora address", ""), ("GSTIN", "GSTIN", ""),
               ("MOBILES", "Mobile numbers (comma se alag, max 3)", ""), ("EMAIL", "Email", ""),
               ("JURISDICTION", "Jurisdiction (jaise Ahilyanagar)", ""),
+              ("LR_COPIES", "LR ki copies (comma se alag; har copy ka alag page)", "CONSIGNEE COPY,CONSIGNOR COPY,DRIVER COPY,TRANSPORTER COPY"),
               ("APP_URL", "App ka online link (QR scan par LR isi se khulega, jaise https://xxxx.streamlit.app)", ""), ("LR_PREFIX", "LR number ka prefix (jaise SKT)", "SKT"),
               ("WA_TO", "WhatsApp number jis par LR PDF jaana hai (country code ke saath, jaise 919876543210)", ""),
               ("BILL_PREFIX", "Bill number ka prefix (jaise SKT/26-27/)", "SKT/26-27/"),

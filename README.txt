@@ -93,5 +93,13 @@ PARTY GSTIN
 - Bill banate waqt wahi GSTIN (aur usse State) apne aap bill mein aata hai.
 
 LR REGISTER (Excel)
-- Menu mein "📒 LR Register". Software mein bani LR apne aap aati hain; bahar bani LR form se jodein.
+- Menu mein "📒 LR Register". Software mein bani LR apne aap aati hain; bahar bani LR form se jodein (Date, LR No, Consignor, Consignee, From, To, Truck).
 - "Kab se / Kab tak" chunkar "📥 Excel Register download karein" - company naam, address, GSTIN ke saath professional Excel.
+
+SAVED BILLS
+- Menu mein "🗂️ Saved Bills": saare bane hue bill, Invoice No / Party / GSTIN / LR / Truck se dhoondhein, date se chhantein.
+- Bill chunkar: kholein/badlein, PDF download, Bill print, LR print.
+
+REPORTS (Day-wise / Month-wise)
+- Menu mein "📊 Reports": Is mahina / Mahina chunein / Financial year / Apni dates.
+- Screen par Kul LR, Freight, Advance, Balance; Excel mein 3 sheet - Day-wise, Month-wise, LR Details.
