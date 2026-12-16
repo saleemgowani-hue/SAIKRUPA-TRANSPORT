@@ -2238,37 +2238,56 @@ if "bill" in st.query_params:
 
 # ---------- Desktop icon (online app ke liye) ----------
 _ICON_PS = r"""
-$t = Get-Content -LiteralPath $env:SELF -Raw
-$k = '::' + 'ICO' + '::'
-$b64 = $t.Substring($t.IndexOf($k) + $k.Length).Trim()
-$n = $env:APPNAME; $u = $env:APPURL
-$dest = Join-Path $env:APPDATA 'SNVoiceLR'
-New-Item -ItemType Directory -Force -Path $dest | Out-Null
-$ico = Join-Path $dest ($n + '.ico')
-[IO.File]::WriteAllBytes($ico, [Convert]::FromBase64String($b64))
-$c = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-       "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
-       "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
-       "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-       "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
-$br = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-$desk = [Environment]::GetFolderPath('Desktop')
-if ($br) {
-  $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desk ($n + '.lnk')))
-  $s.TargetPath = $br; $s.Arguments = '--app=' + $u; $s.IconLocation = $ico; $s.Description = $n; $s.Save()
-} else {
-  Set-Content -Path (Join-Path $desk ($n + '.url')) -Value ("[InternetShortcut]`r`nURL=" + $u + "`r`nIconFile=" + $ico + "`r`nIconIndex=0")
+$ErrorActionPreference = 'Stop'
+try {
+  Write-Host '1/3  Logo icon taiyaar ho raha hai...'
+  $t = [IO.File]::ReadAllText($env:SELF)
+  $k = '::' + 'ICO' + '::'
+  $p = $t.IndexOf($k)
+  if ($p -lt 0) { throw 'File adhoori hai - app se dobara download karein.' }
+  $b64 = ($t.Substring($p + $k.Length) -replace '\s', '')
+  $n = $env:APPNAME; $u = $env:APPURL
+  $dest = Join-Path $env:APPDATA 'SNVoiceLR'
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+  $ico = Join-Path $dest ($n + '.ico')
+  [IO.File]::WriteAllBytes($ico, [Convert]::FromBase64String($b64))
+
+  Write-Host '2/3  Chrome / Edge dhoondh rahe hain...'
+  $c = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+         "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+         "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
+         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+         "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+  $br = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+  if ($br) { Write-Host ('     Mil gaya: ' + $br) } else { Write-Host '     Chrome/Edge nahi mila - normal browser link banega.' }
+
+  Write-Host '3/3  Desktop par icon bana rahe hain...'
+  $desk = [Environment]::GetFolderPath('Desktop')
+  if ($br) {
+    $lnk = Join-Path $desk ($n + '.lnk')
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+    $s.TargetPath = $br; $s.Arguments = '--app=' + $u; $s.IconLocation = $ico + ',0'; $s.Description = $n; $s.Save()
+  } else {
+    $lnk = Join-Path $desk ($n + '.url')
+    Set-Content -Path $lnk -Value ("[InternetShortcut]`r`nURL=" + $u + "`r`nIconFile=" + $ico + "`r`nIconIndex=0")
+  }
+  if (-not (Test-Path $lnk)) { throw ('Icon file nahi bani: ' + $lnk) }
+  Write-Host ''
+  Write-Host ('HO GAYA!  Desktop par "' + $n + '" icon ban gaya hai.') -ForegroundColor Green
+  Write-Host ('Jagah: ' + $lnk)
+} catch {
+  Write-Host ''
+  Write-Host ('ERROR: ' + $_.Exception.Message) -ForegroundColor Red
+  Write-Host 'Is screen ka photo SN Softech Solutions ko bhejein.' -ForegroundColor Yellow
 }
-Write-Host ''
-Write-Host ('Desktop par "' + $n + '" icon ban gaya hai. Double-click karke app kholein.') -ForegroundColor Green
 """
 
 def desktop_icon_bat():
     """Ek .bat file: double-click par desktop par company logo wala icon banata hai jo online app kholta hai."""
     from PIL import Image
     url = re.sub(r"[^A-Za-z0-9:/._?=&%~+-]", "", str(cfg("APP_URL")).strip()) or "https://streamlit.app"
-    name = re.sub(r"[^A-Za-z0-9 ._-]", "", str(cfg("COMPANY_NAME")).title()).strip()[:40] or "Voice LR"
-    name = (name + " LR")
+    name = re.sub(r"[^A-Za-z0-9 ._-]", "", str(cfg("COMPANY_NAME")).title()).strip()[:40] or "Voice"
+    name = name + " LR"
     if os.path.exists(LOGO):
         im = Image.open(LOGO).convert("RGBA")
     else:
@@ -2279,18 +2298,21 @@ def desktop_icon_bat():
     sq.resize((256, 256)).save(buf, "ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     b64 = base64.b64encode(buf.getvalue()).decode()
     b64 = "\n".join(b64[i:i + 76] for i in range(0, len(b64), 76))
+    enc = base64.b64encode(_ICON_PS.strip().replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-16-le")).decode()
     head = (
         "@echo off\n"
         f"title {name} - Desktop Icon\n"
+        "echo.\n"
+        f"echo  {name} - Desktop par icon bana rahe hain...\n"
+        "echo.\n"
         f'set "APPURL={url}"\n'
         f'set "APPNAME={name}"\n'
         'set "SELF=%~f0"\n'
-        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t=Get-Content -LiteralPath $env:SELF -Raw; "
-        "$m='::'+'PS'+'::'; $e='::'+'ICO'+'::'; $a=$t.IndexOf($m)+$m.Length; "
-        "Invoke-Expression $t.Substring($a, $t.IndexOf($e)-$a)\"\n"
+        f"powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {enc}\n"
+        "if errorlevel 9009 echo ERROR: PowerShell nahi mila.\n"
         "echo.\npause\nexit /b\n"
     )
-    body = head + "::PS::\n" + _ICON_PS.strip() + "\n::ICO::\n" + b64 + "\n"
+    body = head + "::ICO::\n" + b64 + "\n"
     return name, body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
 
 def desktop_icon_box():
