@@ -56,6 +56,9 @@ def cfg(key, default=""):
     """Pehle app ki Company Details (database), phir secrets.toml, phir Saikrupa default."""
     with db() as c:
         r = c.execute("select v from settings where k=?", (key,)).fetchone()
+    if key == "APP_URL":   # Saikrupa ka link pakka: Secrets mein galat link ho to bhi QR / icon sahi khule
+        v = r[0] if r and r[0] not in (None, "") else ""
+        return v if "saikrupa-transport-lr" in v else DEFAULTS["APP_URL"]
     return r[0] if r and r[0] not in (None, "") else str(S.get(key, DEFAULTS.get(key, default)))
 
 # ---------- LR storage (laptop: SQLite file | online: Supabase, taaki restart par LR na mitein) ----------
