@@ -49,6 +49,7 @@ DEFAULTS = {
     "JURISDICTION": "Ahilyanagar",
     "LR_PREFIX": "SKT",
     "BILL_PREFIX": "SKT/26-27/",
+    "APP_URL": "https://saikrupa-transport-lr.streamlit.app/",
 }
 
 def cfg(key, default=""):
@@ -2234,6 +2235,79 @@ if "bill" in st.query_params:
         st.error("Ye bill link sahi nahi hai ya badal diya gaya hai. Nayi QR scan karein.")
     st.stop()
 
+
+# ---------- Desktop icon (online app ke liye) ----------
+_ICON_PS = r"""
+$t = Get-Content -LiteralPath $env:SELF -Raw
+$k = '::' + 'ICO' + '::'
+$b64 = $t.Substring($t.IndexOf($k) + $k.Length).Trim()
+$n = $env:APPNAME; $u = $env:APPURL
+$dest = Join-Path $env:APPDATA 'SNVoiceLR'
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+$ico = Join-Path $dest ($n + '.ico')
+[IO.File]::WriteAllBytes($ico, [Convert]::FromBase64String($b64))
+$c = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+       "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+       "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
+       "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+       "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+$br = $c | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$desk = [Environment]::GetFolderPath('Desktop')
+if ($br) {
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desk ($n + '.lnk')))
+  $s.TargetPath = $br; $s.Arguments = '--app=' + $u; $s.IconLocation = $ico; $s.Description = $n; $s.Save()
+} else {
+  Set-Content -Path (Join-Path $desk ($n + '.url')) -Value ("[InternetShortcut]`r`nURL=" + $u + "`r`nIconFile=" + $ico + "`r`nIconIndex=0")
+}
+Write-Host ''
+Write-Host ('Desktop par "' + $n + '" icon ban gaya hai. Double-click karke app kholein.') -ForegroundColor Green
+"""
+
+def desktop_icon_bat():
+    """Ek .bat file: double-click par desktop par company logo wala icon banata hai jo online app kholta hai."""
+    from PIL import Image
+    url = re.sub(r"[^A-Za-z0-9:/._?=&%~+-]", "", str(cfg("APP_URL")).strip()) or "https://streamlit.app"
+    name = re.sub(r"[^A-Za-z0-9 ._-]", "", str(cfg("COMPANY_NAME")).title()).strip()[:40] or "Voice LR"
+    name = (name + " LR")
+    if os.path.exists(LOGO):
+        im = Image.open(LOGO).convert("RGBA")
+    else:
+        im = Image.new("RGBA", (256, 256), (230, 107, 0, 255))
+    side = max(im.size); sq = Image.new("RGBA", (side, side), (255, 255, 255, 0))
+    sq.paste(im, ((side - im.size[0]) // 2, (side - im.size[1]) // 2), im)
+    buf = io.BytesIO()
+    sq.resize((256, 256)).save(buf, "ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    b64 = "\n".join(b64[i:i + 76] for i in range(0, len(b64), 76))
+    head = (
+        "@echo off\n"
+        f"title {name} - Desktop Icon\n"
+        f'set "APPURL={url}"\n'
+        f'set "APPNAME={name}"\n'
+        'set "SELF=%~f0"\n'
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$t=Get-Content -LiteralPath $env:SELF -Raw; "
+        "$m='::'+'PS'+'::'; $e='::'+'ICO'+'::'; $a=$t.IndexOf($m)+$m.Length; "
+        "Invoke-Expression $t.Substring($a, $t.IndexOf($e)-$a)\"\n"
+        "echo.\npause\nexit /b\n"
+    )
+    body = head + "::PS::\n" + _ICON_PS.strip() + "\n::ICO::\n" + b64 + "\n"
+    return name, body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+
+def desktop_icon_box():
+    with st.sidebar:
+        st.markdown("### 💻 Desktop par icon")
+        st.caption("Laptop/computer par is app ka logo wala icon banayein. Icon dabate hi app alag window mein khulegi.")
+        try:
+            name, data = desktop_icon_bat()
+            st.download_button("⬇️ Desktop Icon file download karein", data, file_name=f"{name} - Desktop Icon.bat",
+                               mime="application/octet-stream", use_container_width=True, type="primary")
+            st.caption("1. Download hui file par double-click karein.  \n"
+                       "2. 'Windows protected your PC' aaye to **More info > Run anyway**.  \n"
+                       "3. Desktop par icon ban jaayega.")
+        except Exception as e:
+            st.caption(f"Icon file nahi ban payi: {e}")
+        st.caption("📱 Mobile par: Chrome mein **⋮ > Add to Home screen**.")
+
 login_gate()
 
 # ---------- UI ----------
@@ -2242,6 +2316,7 @@ st.title("🚚 Bolkar LR Bharein")
 st.caption(cfg("COMPANY_NAME"))
 MENU = ["Naya LR", "Saved LR", "🧾 Bill", "🗂️ Saved Bills", "📒 LR Register", "📊 Reports", "Company Details", "🔐 Password"]
 page = st.radio("Menu", MENU, horizontal=True, key="page", label_visibility="collapsed")
+desktop_icon_box()
 
 if page == "🔐 Password":
     st.subheader("Password badlein")
