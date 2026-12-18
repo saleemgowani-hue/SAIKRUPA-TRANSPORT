@@ -1265,221 +1265,264 @@ def _lrs_short(lrs):
     return ", ".join(lrs) if len(lrs) <= 3 else f"{lrs[0]} - {lrs[-1]} ({len(lrs)} LR)"
 
 def make_bill_pdf(d, b):
+    """Rangeen, saaf A4 invoice: halki neeli pattiyan, bold text (Tally jaisa)."""
     from reportlab.lib.utils import simpleSplit, ImageReader
     from reportlab.pdfbase.pdfmetrics import stringWidth
-    W, H = 595.0, 841.0
+    W, H = A4
+    ML, MR = 22.0, W - 22.0
+    BAND, BAND2, GRID, INK, ORANGE = (0.79, 0.91, 0.96), (0.66, 0.85, 0.93), (0.45, 0.68, 0.79), (0, 0, 0), (0.90, 0.32, 0.0)
+    BF, RF = "Helvetica-Bold", "Helvetica"
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(W, H))
     c.setTitle(f"Invoice {b.get('inv_no', '')}")
-    # safed kaagaz | company naam orange | borders laal | headings/labels purple | details kaale
-    ORANGE, RED, RED_D, PURPLE, HEAD = (0.90, 0.32, 0.0), (0.86, 0.16, 0.16), (0.70, 0.0, 0.0), (0.42, 0.13, 0.58), (0.96, 0.93, 0.99)
-    LABELS = {"INVOICE", "Consignee (Ship to)", "Buyer (Bill to)", "GSTIN/UIN", "State Name", "Invoice No.", "Dated",
-              "Delivery Note", "Reference No. & Date.", "Other References", "Buyer's Order No.", "Dispatch Doc No.",
-              "Delivery Note Date", "Dispatched through", "Destination", "Bill of Lading/LR-RR No.", "Motor Vehicle No.",
-              "Bill QR", "Sl", "No.", "Bilty No..", "Description of", "Services", "HSN/SAC", "Quantity", "Amount", "Total",
-              "Amount Chargeable (in words)", "E. & O.E", "Taxable", "Value", "CGST", "SGST/UTGST", "Integrated Tax", "Rate",
-              "Tax Amount", "Tax Amount (in words) :", "Amount of tax subject to Reverse Charge", "Declaration",
-              "Customer's Seal and Signature", "Authorised Signatory"}
     Y = lambda y: H - y
-    def T(x, y, s, sz=7, f="Helvetica", al="l", maxw=None, col=None):
+    def T(x, y, s, sz=7.5, f=BF, al="l", maxw=None, col=INK):
         s = str(s or "")
         if not s:
-            return
-        while maxw and stringWidth(s, f, sz) > maxw and sz > 4:
+            return 0
+        while maxw and stringWidth(s, f, sz) > maxw and sz > 4.5:
             sz -= 0.25
-        c.setFillColorRGB(*(col or (PURPLE if s in LABELS else (0, 0, 0)))); c.setFont(f, sz)
+        c.setFillColorRGB(*col); c.setFont(f, sz)
         {"l": c.drawString, "c": c.drawCentredString, "r": c.drawRightString}[al](x, Y(y), s)
-    def L(x1, y1, x2, y2, w=0.5):
-        rc_ = RED if w < 0.6 else RED_D   # (if/else ek line mein likhne par Streamlit screen par "None" chhapta tha)
-        c.setStrokeColorRGB(*rc_)
-        c.setLineWidth(w); c.line(x1, Y(y1), x2, Y(y2))
+        return stringWidth(s, f, sz)
+    def box(y1, y2, col=BAND, x1=ML, x2=MR):
+        c.setFillColorRGB(*col); c.rect(x1, Y(y2), x2 - x1, y2 - y1, stroke=0, fill=1)
+    def hl(y, x1=ML, x2=MR, w=0.6, col=GRID):
+        c.setStrokeColorRGB(*col); c.setLineWidth(w); c.line(x1, Y(y), x2, Y(y))
+    def vl(x, y1, y2, w=0.5, col=GRID):
+        c.setStrokeColorRGB(*col); c.setLineWidth(w); c.line(x, Y(y1), x, Y(y2))
     def wrap(s, f, sz, w):
         out = []
         for part in str(s or "").split("\n"):
-            out += simpleSplit(part, f, sz, w) or [""]
+            out += simpleSplit(part.strip(), f, sz, w) or []
         return out
+    def kv(x, y, lab, val, maxw):
+        lw = T(x, y, lab + ":", 7.5)
+        T(x + lw + 4, y, val, 7.5, maxw=maxw - lw - 4)
 
-    COMPANY = cfg("COMPANY_NAME", "Your Transport Company")
+    COMPANY = cfg("COMPANY_NAME", "Your Transport Company").upper()
     ccode, cstate = state_of(cfg("GSTIN"), "27")
-    T(W / 2, 23, "INVOICE", 13, "Helvetica-Bold", "c")
-    X0, X1, XM, XC = 7, 561, 376, 465
-    TOP, BOT = 31, 778
-    c.setStrokeColorRGB(*RED_D); c.setLineWidth(1.1); c.rect(X0, Y(BOT), X1 - X0, BOT - TOP)
+    mode = tax_mode(b.get("tax"))
+    rate, igst, taxable, tax, grand = tax_calc(b)
 
-    # --- company ---
-    tx = 12
+    # ---- upar: copy ka naam + Tax Invoice ----
+    box(14, 24)
+    T(MR - 4, 21.5, "(ORIGINAL FOR RECIPIENT)", 7.5, al="r")
+    T(W / 2, 37, "Tax Invoice" if mode != "NONE" else "Invoice", 9, al="c")
+
+    # ---- company ki neeli patti ----
+    addr = wrap(cfg("COMPANY_ADDRESS").upper(), BF, 7.5, 400)[:3]
+    mob = ", ".join(m.strip() for m in cfg("MOBILES").split(",") if m.strip())
+    extra = [x for x in (("CONTACT: " + mob) if mob else "", ("E-MAIL: " + cfg("EMAIL")) if cfg("EMAIL") else "") if x]
+    hy0 = 42; hy1 = hy0 + 30 + 10 * (len(addr) + (1 if extra else 0))
+    box(hy0, hy1)
+    box(hy1, hy1 + 14, BAND2)
     if os.path.exists(LOGO):
         try:
-            c.drawImage(ImageReader(LOGO), 9, Y(74), 46, 40, preserveAspectRatio=True, anchor="c", mask="auto")
-            tx = 61
+            sz_ = min(52, hy1 - hy0 - 6)
+            c.drawImage(ImageReader(LOGO), ML + 6, Y(hy0 + 3 + sz_), sz_, sz_, preserveAspectRatio=True, anchor="c", mask="auto")
         except Exception:
             pass
-    T(tx, 43, COMPANY.upper(), 11, "Helvetica-Bold", maxw=XM - tx - 6, col=ORANGE)
-    yy = 52
-    for ln in wrap(cfg("COMPANY_ADDRESS").upper(), "Helvetica", 7, XM - tx - 8)[:3]:
-        T(tx, yy, ln, 7); yy += 9.5
-    mob = ",".join(m.strip().replace("-", "") for m in cfg("MOBILES").split(",") if m.strip())
-    if mob:
-        T(tx, yy, f"Contact : {mob}", 7); yy += 9.5
-    if cfg("GSTIN"):
-        T(tx, yy, f"GSTIN/UIN: {cfg('GSTIN')}", 7); yy += 9.5
-    if cstate:
-        T(tx, yy, f"State Name :  {cstate}, Code : {ccode}", 6.3)
-    L(X0, 105, XM, 105)
+    T(W / 2, hy0 + 20, COMPANY, 17, al="c", maxw=MR - ML - 130, col=ORANGE)
+    yy = hy0 + 32
+    for ln in addr:
+        T(W / 2, yy, ln, 7.5, al="c", maxw=MR - ML - 130); yy += 10
+    if extra:
+        T(W / 2, yy, "    ".join(extra), 7.5, al="c", maxw=MR - ML - 130)
+    gl = "   |   ".join(x for x in ((f"GSTIN/UIN:  {cfg('GSTIN')}") if cfg("GSTIN") else "",
+                                     (f"State Name:  {cstate}, Code: {ccode}") if cstate else "") if x)
+    T(W / 2, hy1 + 10, gl, 8, al="c")
+    y = hy1 + 14
 
-    # --- consignee / buyer ---
-    def party(y0, label, name, addr, gstin, scode):
-        T(12, y0, label, 7.5)
-        T(12, y0 + 12, name or "", 7.5, "Helvetica-Bold", maxw=XM - 18)
-        yv = y0 + 22
-        for ln in wrap(addr, "Helvetica", 7, XM - 20)[:5]:
-            T(12, yv, ln, 7); yv += 9
-        sname = GST_STATES.get(scode, "")
-        if gstin:
-            T(12, yv + 2, "GSTIN/UIN", 7.5); T(55, yv + 2, f":  {gstin}", 7.5); yv += 10
-        if sname:
-            T(12, yv + 2, "State Name", 7.5); T(55, yv + 2, f":  {sname}, Code : {scode}", 7.5)
+    # ---- party ke khane ----
+    XR = 330
+    def party_lines(name, paddr, gstin, scode, with_gst=True):
+        L_ = [(name or "", 8.5)]
+        L_ += [(x, 7.5) for x in wrap(str(paddr or "").upper(), BF, 7.5, XR - ML - 16)[:4]]
+        sn = GST_STATES.get(scode, "")
+        if sn:
+            L_.append((f"State Name:  {sn}   Code:  {scode}", 7.5))
+        if gstin and with_gst:
+            L_.append((f"GSTIN/UIN:  {gstin}", 7.5))
+        return L_
+    def draw_block(y0, label, plines, right, band):
+        hgt = 8 + 10 * (1 + len(plines))
+        hgt = max(hgt, 8 + 10 * len(right) + 4) + 4
+        if band:
+            box(y0, y0 + hgt)
+        else:
+            hl(y0 + hgt, w=0.5)
+        T(ML + 6, y0 + 11, label, 7.5)
+        yv = y0 + 21
+        for s_, f_ in plines:
+            T(ML + 6, yv, s_, f_, maxw=XR - ML - 14); yv += 10
+        yr = y0 + 11
+        for lab, val in right:
+            if lab:
+                kv(XR, yr, lab, val, MR - XR - 4)
+            yr += 10
+        return y0 + hgt
+
+    buyer = party_lines(b.get("buyer"), b.get("buyer_addr"), b.get("buyer_gstin"), b.get("buyer_state"))
+    y = draw_block(y, "Buyer (Bill to)", buyer,
+                   [("Invoice No.", b.get("inv_no")), ("Dated", fmt_d(b.get("inv_date"))), ("Delivery Note", b.get("dn")),
+                    ("Reference No. & Date.", b.get("ref")), ("Other References", b.get("other"))], False)
     if b.get("ship_same", True):
-        sname, saddr, sg, sst = b.get("buyer"), b.get("buyer_addr"), b.get("buyer_gstin"), b.get("buyer_state")
+        sn_, sa_, sg_, ss_ = b.get("buyer"), b.get("buyer_addr"), b.get("buyer_gstin"), b.get("buyer_state")
     else:
-        sname, saddr, sg, sst = b.get("shipto"), b.get("ship_addr"), b.get("ship_gstin"), b.get("ship_state")
-    party(113, "Consignee (Ship to)", sname, saddr, sg, sst)
-    L(X0, 201, XM, 201)
-    party(209, "Buyer (Bill to)", b.get("buyer"), b.get("buyer_addr"), b.get("buyer_gstin"), b.get("buyer_state"))
+        sn_, sa_, sg_, ss_ = b.get("shipto"), b.get("ship_addr"), b.get("ship_gstin"), b.get("ship_state")
+    y = draw_block(y, "Consignee (Ship to)", party_lines(sn_, sa_, sg_, ss_, with_gst=False),
+                   [("GSTIN/UIN", sg_)] if sg_ else [], True)
 
-    # --- right grid ---
-    L(XM, TOP, XM, 301)   # QR wala khana item table tak
-    rows = [("Invoice No.", b.get("inv_no"), "Dated", fmt_d(b.get("inv_date"))),
-            ("Delivery Note", b.get("dn"), "", ""),
-            ("Reference No. & Date.", b.get("ref"), "Other References", b.get("other")),
-            ("Buyer's Order No.", b.get("order"), "Dated", ""),
-            ("Dispatch Doc No.", b.get("disp_doc"), "Delivery Note Date", fmt_d(b.get("dn_date"))),
-            ("Dispatched through", b.get("through"), "Destination", b.get("dest")),
-            ("Bill of Lading/LR-RR No.", b.get("lading") or _lrs_short(b.get("lrs")), "Motor Vehicle No.", b.get("vehicle"))]
-    y0 = TOP
-    for i, (l1, v1, l2, v2) in enumerate(rows):
-        h = 22.5 if i != 2 else 21
-        T(XM + 2, y0 + 9, l1, 7 if len(l1) < 20 else 6.2); T(XM + 2, y0 + 18.5, v1, 7.5, "Helvetica-Bold", maxw=XC - XM - 4)
-        T(XC + 2, y0 + 9, l2, 7); T(XC + 2, y0 + 18.5, v2, 7.5, "Helvetica-Bold", maxw=X1 - XC - 10)
-        L(XM, y0 + h, XC - 2, y0 + h); L(XC, y0 + h, X1 - 6, y0 + h)
-        y0 += h
-    L(XC, TOP, XC, y0)
-    rate, igst, taxable, tax, grand = tax_calc(b)
-    QS = 84.0   # Motor Vehicle No. ke neeche wale khane mein sirf Bill ka QR
+    # ---- dispatch details ----
+    left = [("Buyer's Order No.", b.get("order")), ("Dispatch Doc No.", b.get("disp_doc")),
+            ("Delivery Note Date", fmt_d(b.get("dn_date"))), ("Dispatched through", b.get("through"))]
+    right = [("Destination", b.get("dest")), ("Motor Vehicle No.", b.get("vehicle")),
+             ("Bill of Lading/LR-RR No.", b.get("lading") or _lrs_short(b.get("lrs")) or d.get("lr_no"))]
+    yk = y + 11
+    for i_ in range(max(len(left), len(right))):
+        if i_ < len(left):
+            kv(ML + 6, yk, left[i_][0], left[i_][1], XR - ML - 14)
+        if i_ < len(right):
+            kv(XR, yk, right[i_][0], right[i_][1], MR - XR - 4)
+        yk += 10
+    y = yk - 4
+
+    # ---- Bill QR ----
+    QS = 74.0
+    box(y + 4, y + 17, BAND, ML, XR - 20)
+    T(ML + 6, y + 13.5, "Bill QR", 8.5)
+    T(ML + 6, y + 34, "Scan this QR code to view this invoice online.", 7.5, RF)
     try:
-        bx = XM + (X1 - XM - QS) / 2
-        T(bx + QS / 2, 195, "Bill QR", 7, "Helvetica-Bold", "c")
-        _draw_qr(c, bill_qr_payload(d, b), bx, 199, QS, H)
+        _draw_qr(c, bill_qr_payload(d, b), MR - QS - 2, y + 4, QS, H)
     except Exception:
         pass
+    y = y + QS + 10
 
-    # --- items table ---
-    CX = [X0, 21, 68, 421, 461, 501, X1]   # Bilty No. ka khana chauda, taaki LR number poora aaye
-    HT, HB = 301, 328
-    c.setFillColorRGB(*HEAD); c.rect(X0, Y(HB), X1 - X0, HB - HT, stroke=0, fill=1)   # heading ki halki patti
-    c.setStrokeColorRGB(*RED_D); c.setLineWidth(0.9); c.line(X0, Y(HT), X1, Y(HT))
-    TOT_T, TOT_B = 505, 520
+    # ---- neeche ka hissa kitni jagah lega ----
+    END = H - 16
+    foot = 14 + 56 + 14   # amount words + declaration/sign + aakhri patti
+    if mode != "NONE":
+        foot += 14 + 24 + 12 + 12 + 14 + (11 if mode.startswith("RCM") else 0)
+    TB = END - foot   # item table ka neeche wala kinara
+
+    # ---- item table ----
+    CX = [ML, ML + 22, ML + 74, 392, 446, 494, MR]
+    TH = y; HB = y + 22
+    box(TH, HB)
+    for (a_, b_), t1, t2 in (((0, 1), "Sl", "No."), ((1, 2), "Bilty No.", ""), ((2, 3), "Description of Services", ""),
+                             ((3, 4), "HSN/SAC", ""), ((4, 5), "Quantity", ""), ((5, 6), "Amount", "")):
+        cx_ = (CX[a_] + CX[b_]) / 2
+        if t2:
+            T(cx_, TH + 9, t1, 7.5, al="c"); T(cx_, TH + 18, t2, 7, al="c")
+        else:
+            T(cx_, TH + 14, t1, 7.5, al="c")
+    TOTT = TB - 16
     for xv in CX[1:-1]:
-        L(xv, HT, xv, TOT_B)
-    L(X0, HB, X1, HB)
-    T((X0 + CX[1]) / 2, 310, "Sl", 6.5, al="c"); T((X0 + CX[1]) / 2, 324, "No.", 5.5, al="c"); T((CX[1] + CX[2]) / 2, 310, "Bilty No.", 6.5, al="c")
-    T((CX[2] + CX[3]) / 2, 310, "Description of", 7, al="c"); T((CX[2] + CX[3]) / 2, 324, "Services", 7, al="c")
-    T((CX[3] + CX[4]) / 2, 310, "HSN/SAC", 7, al="c"); T((CX[4] + CX[5]) / 2, 310, "Quantity", 7, al="c")
-    T((CX[5] + CX[6]) / 2, 310, "Amount", 7, al="c")
+        vl(xv, TH, TB)
+    c.setStrokeColorRGB(*GRID); c.setLineWidth(0.7); c.rect(ML, Y(TB), MR - ML, TB - TH, stroke=1, fill=0)
+    hl(HB, w=0.6); hl(TOTT, w=0.6)
+
     blines = [x for x in (b.get("lines") or []) if x.get("lr")]
-    if len(blines) > 1:   # ek bill mein kai LR: har LR ki apni line
-        mode_ = tax_mode(b.get("tax"))
-        room = (TOT_T - 8 - (26 if mode_.startswith("FCM") else 0)) - 349
-        n_ = len(blines)
-        two = n_ * 22 <= room          # kam LR hon to description 2 line tak
-        step = min(22 if two else 12, room / max(n_ - 1, 1) if n_ > 1 else 22)
-        fs = 8 if step >= 11 else max(5.5, step * 0.72)
-        ly = 349
-        for i_, x in enumerate(blines, 1):
-            T((X0 + CX[1]) / 2, ly, str(i_), fs, "Helvetica-Bold", "c")
-            T(CX[1] + 2, ly, x.get("lr"), fs, "Helvetica-Bold", maxw=CX[2] - CX[1] - 4)
-            dl = wrap(str(x.get("descr", "")).upper(), "Helvetica-Bold", fs, CX[3] - CX[2] - 8)
-            dl = dl[:2] if two else dl[:1]
-            for k_, t_ in enumerate(dl):
-                T(CX[2] + 4, ly + k_ * (fs + 2), t_, fs, "Helvetica-Bold", maxw=CX[3] - CX[2] - 8)
-            T(CX[3] + 3, ly, b.get("hsn"), fs, "Helvetica-Bold", maxw=37)
-            T(CX[4] + 3, ly, x.get("qty"), fs, "Helvetica-Bold", maxw=37)
-            T(X1 - 4, ly, inr(num(x.get("amount"))), fs + 0.5, "Helvetica-Bold", "r", maxw=X1 - CX[5] - 6)
-            ly += step
-        ly += 2
-    else:
-        T((X0 + CX[1]) / 2, 349, "1", 8.5, "Helvetica-Bold", "c"); T(CX[1] + 2, 349, d.get("lr_no"), 8, "Helvetica-Bold", maxw=CX[2] - CX[1] - 4)
-        lines = wrap(str(b.get("descr", "")).upper(), "Helvetica-Bold", 8.5, CX[3] - CX[2] - 8)[:6]
-        ly = 349
-        for ln in lines:
-            T((CX[2] + CX[3]) / 2, ly, ln, 8.5, "Helvetica-Bold", "c"); ly += 11
-        T(CX[3] + 3, 349, b.get("hsn"), 8, "Helvetica-Bold", maxw=37)
-        T(CX[4] + 3, 349, b.get("qty"), 8, "Helvetica-Bold", maxw=37)
-        T(X1 - 4, 349, inr(taxable), 8.5, "Helvetica-Bold", "r")
-    L(CX[2], ly - 4, X1, ly - 4)
-    mode = tax_mode(b.get("tax"))
+    if len(blines) <= 1:
+        blines = [{"lr": d.get("lr_no"), "descr": b.get("descr"), "qty": b.get("qty"), "amount": f"{taxable:g}"}]
+    room = (TOTT - 6 - (26 if mode.startswith("FCM") else 0)) - (HB + 12)
+    n_ = len(blines)
+    nl = 3 if n_ == 1 else (2 if n_ * 22 <= room else 1)
+    step = min(11 * nl + 6, room / max(n_ - 1, 1)) if n_ > 1 else 0
+    fs = 8.5 if n_ <= 6 else (8 if step >= 11 else max(5.5, step * 0.72))
+    ly = HB + 12
+    for i_, x in enumerate(blines, 1):
+        T((CX[0] + CX[1]) / 2, ly, str(i_), fs, al="c")
+        T(CX[1] + 3, ly, x.get("lr"), fs, maxw=CX[2] - CX[1] - 6)
+        dl = wrap(str(x.get("descr", "")).upper(), BF, fs, CX[3] - CX[2] - 8)[:nl]
+        for k_, t_ in enumerate(dl):
+            T(CX[2] + 4, ly + k_ * (fs + 2.5), t_, fs, maxw=CX[3] - CX[2] - 8)
+        T((CX[3] + CX[4]) / 2, ly, b.get("hsn"), fs, al="c", maxw=CX[4] - CX[3] - 4)
+        T((CX[4] + CX[5]) / 2, ly, x.get("qty"), fs, al="c", maxw=CX[5] - CX[4] - 4)
+        T(MR - 4, ly, inr(num(x.get("amount"))), fs + 0.3, al="r", maxw=MR - CX[5] - 6)
+        ly += step
     if mode.startswith("FCM"):
-        ty = max(ly + 12, 380)
+        ty = TOTT - 8 - (12 if not igst else 0)
         parts = [(f"IGST @ {rate:g}%", tax)] if igst else [(f"CGST @ {rate / 2:g}%", round(tax / 2, 2)), (f"SGST @ {rate / 2:g}%", round(tax - round(tax / 2, 2), 2))]
         for lab, amt in parts:
-            T(CX[3] - 6, ty, lab, 8, "Helvetica-Bold", "r"); T(X1 - 4, ty, inr(amt), 8.5, "Helvetica-Bold", "r"); ty += 12
-    L(X0, TOT_T, X1, TOT_T); L(X0, TOT_B, X1, TOT_B)
-    T(CX[3] - 6, 516, "Total", 7.5, al="r")
-    T(CX[4] + 3, 516, b.get("qty"), 8.5, "Helvetica-Bold", maxw=37)
-    gs = inr(grand); gw = stringWidth(gs, "Helvetica-Bold", 9.5)
-    T(X1 - 4, 516, gs, 9.5, "Helvetica-Bold", "r")
-    _rupee(c, X1 - 4 - gw - 9, Y(516), 8.5)
-    T(9, 528, "Amount Chargeable (in words)", 5.8); T(X1 - 8, 528, "E. & O.E", 7, "Helvetica-Oblique", "r")
-    T(9, 540, amount_words(grand), 8.5, "Helvetica-Bold", maxw=X1 - 20)
+            T(CX[3] - 6, ty, lab, 8, al="r"); T(MR - 4, ty, inr(amt), 8.3, al="r"); ty += 12
+    T(CX[3] - 6, TOTT + 11, "Total", 8.5, al="r")
+    T((CX[4] + CX[5]) / 2, TOTT + 11, b.get("qty"), 8, al="c", maxw=CX[5] - CX[4] - 4)
+    gs = inr(grand); gw = stringWidth(gs, BF, 9.5)
+    T(MR - 4, TOTT + 11, gs, 9.5, al="r")
+    _rupee(c, MR - 4 - gw - 9, Y(TOTT + 11), 8.5)
+    y = TB
 
-    # --- tax table ---
+    # ---- shabdon mein ----
+    box(y, y + 14)
+    lw = T(ML + 4, y + 10, "Amount Chargeable (in words):", 7.5)
+    T(ML + 8 + lw, y + 10, amount_words(grand), 8, maxw=MR - ML - lw - 60)
+    T(MR - 4, y + 10, "E. & O.E", 7.5, "Helvetica-BoldOblique", "r")
+    y += 14
+
+    # ---- tax analysis ----
     if mode != "NONE":
-        L(X0, 547, X1, 547)
+        box(y, y + 14, BAND2)
+        T(W / 2, y + 10, "Tax Analysis", 8, al="c"); y += 14
         if igst:
-            cols = [7, 330, 400, 445, 500, X1]
-            T((cols[0] + cols[1]) / 2, 556, "HSN/SAC", 7, al="c"); T(cols[2] - 3, 556, "Taxable", 7, al="r"); T(cols[2] - 3, 565, "Value", 7, al="r")
-            T((cols[2] + cols[4]) / 2, 556, "Integrated Tax", 7, al="c"); T((cols[2] + cols[3]) / 2, 565, "Rate", 6.5, al="c"); T((cols[3] + cols[4]) / 2, 565, "Amount", 6.5, al="c")
-            T(X1 - 3, 556, "Total", 7, al="r"); T(X1 - 3, 565, "Tax Amount", 6, al="r")
-            for i_, xv in enumerate(cols[1:-1], 1):
-                L(xv, 559 if i_ == 3 else 547, xv, 593)
-            L(cols[2], 559, cols[4], 559); L(X0, 568, X1, 568); L(X0, 581, X1, 581)
-            T(9, 577, b.get("hsn"), 7); T(cols[2] - 3, 577, inr(taxable), 7, al="r"); T(cols[3] - 3, 577, f"{rate:g}%", 7, al="r")
-            T(cols[4] - 3, 577, inr(tax), 7, al="r"); T(X1 - 3, 577, inr(tax), 7, al="r")
-            T(cols[1] - 3, 590, "Total", 7, "Helvetica-Bold", "r"); T(cols[2] - 3, 590, inr(taxable), 7, "Helvetica-Bold", "r")
-            T(cols[4] - 3, 590, inr(tax), 7, "Helvetica-Bold", "r"); T(X1 - 3, 590, inr(tax), 7, "Helvetica-Bold", "r")
+            cols = [ML, 290, 372, 420, 486, MR]
+            heads = [("HSN/SAC", ""), ("Taxable", "Value"), ("IGST", "Rate"), ("", "Amount"), ("Total", "Tax Amount")]
+            vals = [b.get("hsn"), inr(taxable), f"{rate:g}%", inr(tax), inr(tax)]
+            totv = ["", inr(taxable), "", inr(tax), inr(tax)]
         else:
-            cols = [7, 325, 369, 398, 437, 472, 511, X1]
             half = round(tax / 2, 2); other = round(tax - half, 2)
-            T((cols[0] + cols[1]) / 2, 556, "HSN/SAC", 7, al="c"); T(cols[2] - 3, 556, "Taxable", 7, al="r"); T(cols[2] - 3, 565, "Value", 7, al="r")
-            T((cols[2] + cols[4]) / 2, 556, "CGST", 7, al="c"); T((cols[4] + cols[6]) / 2, 556, "SGST/UTGST", 7, al="c")
-            for a_, b_ in ((2, 3), (4, 5)):
-                T((cols[a_] + cols[b_]) / 2, 565, "Rate", 6.5, al="c"); T((cols[b_] + cols[b_ + 1]) / 2, 565, "Amount", 6.5, al="c")
-            T(X1 - 3, 556, "Total", 7, al="r"); T(X1 - 3, 565, "Tax Amount", 6, al="r")
-            for i_, xv in enumerate(cols[1:-1], 1):
-                L(xv, 559 if i_ in (3, 5) else 547, xv, 593)
-            L(cols[2], 559, cols[6], 559); L(X0, 568, X1, 568); L(X0, 581, X1, 581)
-            T(9, 577, b.get("hsn"), 7); T(cols[2] - 3, 577, inr(taxable), 7, al="r")
-            T(cols[3] - 2, 577, f"{rate / 2:g}%", 7, al="r"); T(cols[4] - 3, 577, inr(half), 7, al="r")
-            T(cols[5] - 2, 577, f"{rate / 2:g}%", 7, al="r"); T(cols[6] - 3, 577, inr(other), 7, al="r"); T(X1 - 3, 577, inr(tax), 7, al="r")
-            T(cols[1] - 3, 590, "Total", 7, "Helvetica-Bold", "r"); T(cols[2] - 3, 590, inr(taxable), 7, "Helvetica-Bold", "r")
-            T(cols[4] - 3, 590, inr(half), 7, "Helvetica-Bold", "r"); T(cols[6] - 3, 590, inr(other), 7, "Helvetica-Bold", "r"); T(X1 - 3, 590, inr(tax), 7, "Helvetica-Bold", "r")
-        L(X0, 593, X1, 593)
-        T(9, 607, "Tax Amount (in words) :", 5.8); T(80, 607, amount_words(tax), 8.5, "Helvetica-Bold", maxw=X1 - 90)
+            cols = [ML, 250, 318, 350, 404, 436, 490, MR]
+            heads = [("HSN/SAC", ""), ("Taxable", "Value"), ("CGST", "Rate"), ("", "Amount"), ("SGST/UTGST", "Rate"), ("", "Amount"), ("Total", "Tax Amount")]
+            vals = [b.get("hsn"), inr(taxable), f"{rate / 2:g}%", inr(half), f"{rate / 2:g}%", inr(other), inr(tax)]
+            totv = ["", inr(taxable), "", inr(half), "", inr(other), inr(tax)]
+        for i_, (h1, h2) in enumerate(heads):
+            x1_, x2_ = cols[i_], cols[i_ + 1]
+            if h1 and not h2:
+                T((x1_ + x2_) / 2, y + 15, h1, 7.5, al="c")
+            else:
+                if h1:
+                    span = cols[i_ + 2] if h1 in ("CGST", "SGST/UTGST", "IGST") else x2_
+                    T((x1_ + span) / 2, y + 9, h1, 7.5, al="c")
+                T((x1_ + x2_) / 2, y + 19, h2, 7, al="c")
+        hl(y + 24, w=0.5)
+        for i_, v in enumerate(vals):
+            x1_, x2_ = cols[i_], cols[i_ + 1]
+            if i_ == 0:
+                T(x1_ + 4, y + 33, v, 7.5)
+            else:
+                T(x2_ - 4, y + 33, v, 7.5, al="r")
+        T(cols[1] - 4, y + 45, "Total", 7.5, al="r")
+        for i_, v in enumerate(totv):
+            if v:
+                T(cols[i_ + 1] - 4, y + 45, v, 7.5, al="r")
+        hl(y + 36, w=0.4)
+        for xv in cols[1:-1]:
+            vl(xv, y, y + 48)
+        hl(y + 48, w=0.6)
+        y += 48
+        lw = T(ML + 4, y + 10, "Tax Amount (in words):", 7.5)
+        T(ML + 8 + lw, y + 10, amount_words(tax), 8, maxw=MR - ML - lw - 12)
+        y += 14
         if mode.startswith("RCM"):
-            T(9, 618, "Amount of tax subject to Reverse Charge", 7.5)
+            T(ML + 4, y + 7, "Amount of tax subject to Reverse Charge:  YES", 7.5); y += 11
 
-    # --- declaration + sign ---
-    T(9, 694, "Declaration", 5.8); L(9, 696, 39, 696, 0.4)
-    T(9, 705, "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.", 7, maxw=X1 - 16)
-    L(X0, 712, X1, 712); L(285, 712, 285, BOT)
-    T(12, 722, "Customer's Seal and Signature", 7.5)
-    T(X1 - 18, 723, f"For {COMPANY.upper()}", 7, "Helvetica-Bold", "r", maxw=X1 - 300, col=ORANGE)
-    if b.get("sign", True) and os.path.exists(SIGN):   # digital signature - bada aur saaf
+    # ---- declaration + signature ----
+    END_Y = END - 14
+    T(ML + 4, END_Y - 46, "Declaration", 7.5)
+    for k_, ln in enumerate(simpleSplit("We declare that this invoice shows the actual price of the services described and that all particulars are true and correct.",
+                                         BF, 7, 270)):
+        T(ML + 4, END_Y - 36 + k_ * 9, ln, 7)
+    T(ML + 4, END_Y - 4, "Customer's Seal and Signature", 7.5, RF)
+    T(MR - 4, END_Y - 46, f"for {COMPANY}", 7.5, al="r", maxw=250, col=ORANGE)
+    if b.get("sign", True) and os.path.exists(SIGN):
         try:
-            c.drawImage(ImageReader(SIGN), X1 - 175, Y(767), 150, 40, preserveAspectRatio=True, anchor="c", mask="auto")
+            c.drawImage(ImageReader(SIGN), MR - 160, Y(END_Y - 8), 150, 34, preserveAspectRatio=True, anchor="c", mask="auto")
         except Exception:
             pass
-    T(X1 - 24, 775, "Authorised Signatory", 7, al="r")
+    T(MR - 4, END_Y - 2, "Authorised Signatory", 7.5, al="r")
+    box(END - 12, END)
+    T(W / 2, END - 3.5, "This is a Computer Generated Invoice", 7.5, al="c")
     c.save()
     return buf.getvalue()
 
