@@ -591,7 +591,7 @@ def pdf_name(d):
         ds = ""
     return " ".join(x for x in (clean(d.get("consignor"), 50), clean(d.get("lr_no"), 20), ds) if x) + ".pdf"
 
-def print_button(pdf_bytes, label="🖨️ Print", key="p"):
+def print_button(pdf_bytes, label="🖨️ Print", key="p", auto=False):
     """Button dabate hi browser ka Print dialog khulta hai (PDF chhupi frame mein load hoti hai).
     Mobile par PDF naye tab mein khulti hai, wahan se Share > Print karein."""
     import streamlit.components.v1 as components
@@ -627,6 +627,9 @@ document.getElementById("b").onclick = function(){{
   }};
   document.body.appendChild(f);
 }};
+if ({'true' if auto else 'false'} && !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) {{
+  setTimeout(function(){{ document.getElementById("b").click(); }}, 250);
+}}
 </script>""", height=44)
 
 def pdf_to_png(pdf_bytes):
@@ -1022,6 +1025,20 @@ def save_current(d, auto=False):
     except Exception as e:
         ss["msg2"] = ("error", f"LR save nahi hua: {e}")
         return False
+
+def lr_save_problem(d):
+    """LR save kyun nahi ho sakta (khaali = sab theek). Isse PDF/Print button tabhi chalte hain jab LR save ho."""
+    no = str(d.get("lr_no", "") or "").strip()
+    miss = [n for n, v in (("LR No", no), ("Consignor", d.get("consignor")), ("Consignee", d.get("consignee"))) if not str(v or "").strip()]
+    if miss:
+        return ", ".join(miss) + " bharna zaroori hai."
+    if _norm_no(no) in lr_numbers() and str(st.session_state.get("edit_lr") or "").strip() != no:
+        return f"LR {no} pehle se saved hai. Naya LR number daalein, ya 'Saved LR' se use Edit karein."
+    return ""
+
+def save_print_cb(d):
+    if save_current(d):
+        st.session_state["print_lr"] = _norm_no(d.get("lr_no"))
 
 def dl_cb(d, *wa):
     save_current(d, auto=True)
@@ -1628,6 +1645,21 @@ def bill_pdf_name(d, b):
     s = re.sub(r"[^A-Za-z0-9 ._-]+", " ", f"Bill {b.get('inv_no', '')} {b.get('buyer', '')} LR {d.get('lr_no', '')}")
     return re.sub(r"\s+", "_", s.strip())[:120] + ".pdf"
 
+def bill_save_problem(d, b):
+    """Bill save kyun nahi ho sakta (khaali = sab theek)."""
+    if not str(b.get("inv_no", "")).strip():
+        return "Invoice No zaroori hai."
+    if not str(b.get("buyer", "")).strip():
+        return "Buyer (Bill to) ka naam zaroori hai."
+    used = bill_numbers(skip_lr=d["lr_no"])
+    if _norm_no(b["inv_no"]) in used:
+        return f"Invoice No {b['inv_no']} pehle se LR {used[_norm_no(b['inv_no'])]} ke bill mein hai. Naya number daalein."
+    return ""
+
+def save_print_bill_cb(d, b):
+    if save_bill(d, b):
+        st.session_state["print_bill"] = d["lr_no"]
+
 def save_bill(d, b, auto=False):
     """Bill ko usi LR ke saath save karta hai, aur party ke details yaad rakhta hai."""
     ss = st.session_state
@@ -1885,13 +1917,16 @@ def bill_page():
     st.write(msg + f"  |  **Bill Total: Rs {inr(grand)}**")
 
     pdf = make_bill_pdf(d, b)
+    bprob = bill_save_problem(d, b)
+    if bprob:
+        st.warning("⚠️ " + bprob + "  (Save hone ke baad hi PDF / Print milega.)")
     k1, k2 = st.columns(2)
-    k1.button("💾 Bill save karein", use_container_width=True, on_click=save_bill, args=(d, b))
-    k2.download_button("🧾 Bill PDF (save bhi hoga)", pdf, file_name=bill_pdf_name(d, b), mime="application/pdf",
-                       use_container_width=True, type="primary", on_click=save_bill, args=(d, b, True))
-    print_button(pdf, "🖨️ Bill Print karein", "pbill")
-    if not (d.get("bill") or {}).get("inv_no"):
-        st.caption("Dhyan dein: Print karne se bill save nahi hota. '💾 Bill save karein' bhi dabayein.")
+    k1.download_button("💾 Save + 🧾 Bill PDF", pdf, file_name=bill_pdf_name(d, b), mime="application/pdf",
+                       use_container_width=True, type="primary", disabled=bool(bprob), on_click=save_bill, args=(d, b, True))
+    k2.button("💾 Save + 🖨️ Print", use_container_width=True, disabled=bool(bprob), on_click=save_print_bill_cb, args=(d, b))
+    if ss.get("print_bill") == d["lr_no"]:
+        ss.pop("print_bill")
+        print_button(pdf, "🖨️ Print dobara kholein", "pbill", auto=True)
     if "bmsg" in ss:
         kind, txt = ss.pop("bmsg")
         getattr(st, kind)(txt)
@@ -2749,31 +2784,36 @@ if page == "Naya LR":
     d["consignee_gst"] = str(st.session_state["f_cnee_gst"]).strip().upper()
     d["po_no"] = str(st.session_state.get("f_po", "")).strip()
     copy_choice("ncopy_new")
-    b1, b2, b3 = st.columns(3)
     editing = st.session_state.get("edit_lr")
-    b1.button("💾 Update LR" if editing else "💾 Save LR", use_container_width=True, on_click=save_current, args=(d,))
     pdf = make_pdf(d)
     fname = pdf_name(d)
+    prob = lr_save_problem(d)
+    if prob:
+        st.warning("⚠️ " + prob + "  (Save hone ke baad hi PDF / Print milega.)")
     wa_to = cfg("WA_TO", "")
     if wa_ready() and wa_number(wa_to):
         st.checkbox(f"📲 PDF download karte hi WhatsApp par {wa_number(wa_to)} ko bhejein", value=True, key="f_wa")
     send = wa_ready() and wa_number(wa_to) and st.session_state.get("f_wa", True)
+    sv = "💾 Update" if editing else "💾 Save"
+    b1, b2 = st.columns(2)
     if send:
         summary = f"{d['lr_no']} | {d['frm']} se {d['to']} | {d['consignor']}"[:200]
-        caption = f"LR No: {d['lr_no']}\n{d['frm']} to {d['to']}\nConsignor: {d['consignor']}\nConsignee: {d['consignee']}\nTruck: {d['truck']}\nGoods: {d['packages']} {d['packing']} {d['descr']}"
-        b2.download_button("📄 PDF + WhatsApp", pdf, file_name=fname, mime="application/pdf", use_container_width=True,
-                           on_click=dl_cb, args=(d, pdf, fname, wa_to, caption, summary))
+        caption = f"LR No: {d['lr_no']}\nFrom {d['frm']} to {d['to']}\nConsignor: {d['consignor']}\nConsignee: {d['consignee']}\nTruck: {d['truck']}\nGoods: {d['packages']} {d['packing']} {d['descr']}"
+        b1.download_button(f"{sv} + 📄 PDF + WhatsApp", pdf, file_name=fname, mime="application/pdf", use_container_width=True,
+                           type="primary", disabled=bool(prob), on_click=dl_cb, args=(d, pdf, fname, wa_to, caption, summary))
     else:
-        b2.download_button("📄 PDF", pdf, file_name=fname, mime="application/pdf", use_container_width=True, on_click=dl_cb, args=(d,))
-        if not wa_ready():
-            st.caption("WhatsApp par apne aap bhejne ke liye secrets mein WA_TOKEN aur WA_PHONE_ID daalein.")
+        b1.download_button(f"{sv} + 📄 PDF", pdf, file_name=fname, mime="application/pdf", use_container_width=True,
+                           type="primary", disabled=bool(prob), on_click=dl_cb, args=(d,))
+    b2.button(f"{sv} + 🖨️ Print", use_container_width=True, disabled=bool(prob), on_click=save_print_cb, args=(d,))
+    if not wa_ready():
+        st.caption("WhatsApp par apne aap bhejne ke liye secrets mein WA_TOKEN aur WA_PHONE_ID daalein.")
+    if st.session_state.get("print_lr") and st.session_state["print_lr"] == _norm_no(d.get("lr_no")):
+        st.session_state.pop("print_lr")
+        print_button(pdf, "🖨️ Print dobara kholein", "plr", auto=True)
     try:
-        b3.download_button("🔳 QR (PNG)", qr_png(lr_qr_payload(d)), file_name=f"{d['lr_no']}_QR.png", mime="image/png", use_container_width=True)
+        st.download_button("🔳 QR (PNG)", qr_png(lr_qr_payload(d)), file_name=f"{d['lr_no']}_QR.png", mime="image/png")
     except Exception as e:
-        b3.caption(f"QR nahi bana: {e}")
-    print_button(pdf, "🖨️ LR Print karein", "plr")
-    if _norm_no(d.get("lr_no")) not in lr_numbers():
-        st.caption("Dhyan dein: Print karne se LR save nahi hota. Save ke liye '💾 Save LR' dabayein ya PDF download karein.")
+        st.caption(f"QR nahi bana: {e}")
     if "msg2" in st.session_state:
         kind, txt = st.session_state.pop("msg2")
         getattr(st, kind)(txt)
