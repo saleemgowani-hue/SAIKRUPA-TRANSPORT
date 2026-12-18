@@ -280,7 +280,11 @@ def remember_gst(d):
         p = bill_parties(); changed = False
         for who in ("consignor", "consignee"):
             nm, g = str(d.get(who, "") or "").strip(), str(d.get(who + "_gst", "") or "").strip().upper()
-            if not nm or not g:
+            if not nm:
+                continue
+            if _pkey(nm) not in p:   # nayi party: bina GSTIN bhi list mein aaye (dropdown ke liye)
+                p[_pkey(nm)] = {"name": nm, "addr": "", "gstin": "", "tax": "NONE"}; changed = True
+            if not g:
                 continue
             rec = p.get(_pkey(nm), {"name": nm, "addr": "", "tax": "NONE"})
             if rec.get("gstin") != g:
@@ -293,6 +297,36 @@ def remember_gst(d):
             kv_set(PARTY_KEY, json.dumps(p, ensure_ascii=False))
     except Exception:
         pass   # GST yaad na rahe to bhi LR save ho jaana chahiye
+
+PICK_NONE = "— Saved party chunein (ya neeche naya naam likhein) —"
+
+def saved_party_names():
+    """Dropdown ke liye saari saved parties. Pehli baar purane LR ki parties bhi Party List mein jod do."""
+    ss = st.session_state
+    try:
+        p = bill_parties()
+        if not ss.get("_party_backfill"):
+            ss["_party_backfill"] = True
+            add = {}
+            for r in lr_all():
+                for who in ("consignor", "consignee"):
+                    nm = re.sub(r"\s+", " ", str(r.get(who) or "")).strip()
+                    if nm and _pkey(nm) not in p and _pkey(nm) not in add:
+                        add[_pkey(nm)] = {"name": nm, "addr": "", "gstin": str(r.get(who + "_gst") or "").strip().upper(), "tax": "NONE"}
+            if add:
+                p.update(add); kv_set(PARTY_KEY, json.dumps(p, ensure_ascii=False))
+        return sorted({v.get("name", "").strip() for v in p.values() if v.get("name", "").strip()}, key=str.upper)
+    except Exception:
+        return sorted(set(parties()), key=str.upper)
+
+def _pick_party_cb(who):
+    """Dropdown se party chuni: naam + GSTIN bhar do, dropdown wapas khaali."""
+    ss = st.session_state
+    v = ss.get("pick_" + who)
+    if v and v != PICK_NONE:
+        ss["f_" + who] = v
+        _party_gst_cb(who)
+    ss["pick_" + who] = PICK_NONE
 
 def _party_gst_cb(who):
     """Consignor/Consignee ka naam badla to uska saved GSTIN bhar do (na mile to khaali)."""
@@ -2661,9 +2695,14 @@ if page == "Naya LR":
     if _no and _no in lr_numbers() and _norm_no(st.session_state.get("edit_lr")) != _no:
         st.warning(f"⚠️ LR {st.session_state['f_lr_no'].strip()} pehle se ban chuki hai! Naya LR number daalein, "
                    "ya purani LR badalni ho to 'Saved LR' se Edit karein.")
+    _pnames = saved_party_names()
     for who, gk in (("consignor", "f_cnor_gst"), ("consignee", "f_cnee_gst")):
+        if _pnames:
+            st.selectbox(f"📇 {who.capitalize()} - saved list se chunein", [PICK_NONE] + _pnames, key="pick_" + who,
+                         on_change=_pick_party_cb, args=(who,),
+                         help="Naam ke kuch akshar type karke bhi dhoondh sakte hain. Chunte hi naam aur GSTIN bhar jaayega.")
         n1, n2 = st.columns([2, 1])
-        n1.text_input(who.capitalize(), key="f_" + who, on_change=_party_gst_cb, args=(who,))
+        n1.text_input(who.capitalize() + (" (ya naya naam likhein)" if _pnames else ""), key="f_" + who, on_change=_party_gst_cb, args=(who,))
         n2.text_input(f"{who.capitalize()} GSTIN", key=gk, on_change=_gst_upper_cb, args=(gk,),
                       placeholder="ek baar daalne par yaad rahega")
         g = str(st.session_state.get(gk, "")).strip()
