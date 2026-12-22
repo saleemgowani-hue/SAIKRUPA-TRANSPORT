@@ -113,14 +113,6 @@ KAI LR KA EK BILL
 A4 PRINT
 - LR A4 aadi (landscape) aur Bill A4 khadi (portrait) page par, kinaron se thoda andar - print mein kuch nahi katega.
 
-TALLY MEIN ENTRY (TallyPrime, sirf laptop/offline version)
-1. Tally mein ek baar: F1 Help > Settings > Connectivity > "TallyPrime acts as" = Both, Port = 9000. Tally band-chalu karein.
-2. Software mein "⚙️ Tally" page > "Tally se connect karke list laayein".
-3. Company, Voucher type (GST SALE), Sales/Freight ledger aur stock item (GST / Non GST, FIXED / MT / KG) chunein > Save.
-4. Bill page par "📤 Tally mein bhejein". Party ka ledger Tally mein na ho to GSTIN/address ke saath apne aap banta hai.
-- Bhejte waqt Tally khula ho aur sahi company khuli ho.
-- Ek bill ek hi baar jaata hai; dobara bhejna ho to "Haan, dobara bhejna hai" tick karna padta hai.
-- Pehli baar kisi TEST company par 1-2 bill bhej kar Tally mein check kar lein.
 
 RATE
 - LR form mein "Rate Rs." aur "Rate kis par" (Per MT / Per KG / Fixed) chunein: Freight = Weight x Rate apne aap.
