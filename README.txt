@@ -17,7 +17,7 @@ PHONE SE CHALANE KE LIYE (same WiFi)
 - Windows Firewall puchhe to "Allow" karein.
 
 KYA KAM KARTA HAI
-- Mic/type -> AI se fields -> edit -> Save LR -> pink LR PDF (original format) -> saved list (CSV).
+- Mic/type -> AI se fields -> edit -> "Save + PDF" -> pink LR PDF (original format) -> saved list (CSV).
 - Data lr.db file mein laptop par save hota hai. Backup ke liye is file ko copy karein.
 
 INTERNET KAB CHAHIYE
@@ -31,9 +31,7 @@ STREAMLIT CLOUD PAR LE JANE KE LIYE
 LR KE UPAR KI DETAILS / LOGO
 - .streamlit\secrets.toml mein COMPANY_NAME, GSTIN, MOBILES, EMAIL, JURISDICTION badlein - ye PDF mein chhapti hain.
 - Saikrupa Transport ka naam, address aur GSTIN (27APPPN7247E1ZH) pehle se bhare hain.
-- Mobile number aur email Company Details tab mein bharein (GST certificate mein nahi the).
-- logo.png mein abhi "SKT" ka simple logo hai. Apna logo aur Proprietor ka digital signature Company Details tab se upload karein.
-  Signature upload hone tak LR par signature ki jagah khaali rahegi.
+- Mobile, email, bank details, apna logo, signature aur mohar (stamp) Company Details tab se bharein / upload karein.
 - PDF ka size A4 landscape se thoda lamba hai; print karte waqt "Fit to page" chunein.
 
 UPDATE KAISE KAREIN
@@ -69,7 +67,7 @@ Naya package pymupdf requirements.txt mein joda gaya hai (LR ki photo dikhane ke
 
 LR SAVE AUR EDIT
 ----------------
-- PDF download (ya WhatsApp) karte hi LR apne aap save ho jaata hai. "Save LR" button se bhi save kar sakte hain.
+- "Save + PDF" ek hi button: LR save bhi hota hai aur PDF bhi milti hai. "Save + Print" se save hokar print khulta hai. Bill mein bhi yahi do button hain.
 - "Saved LR" page par sab LR dikhte hain, upar search box hai. LR chunkar "Edit karein" dabayein, form mein khul jaayega.
   Badlav karke PDF download karein, wahi LR update ho jaata hai aur naya PDF (WhatsApp par bhi) chala jaata hai.
 - Online (Streamlit Cloud) par LR surakshit rakhne ke liye SUPABASE_SETUP.txt padhein.
@@ -103,3 +101,15 @@ SAVED BILLS
 REPORTS (Day-wise / Month-wise)
 - Menu mein "📊 Reports": Is mahina / Mahina chunein / Financial year / Apni dates.
 - Screen par Kul LR, Freight, Advance, Balance; Excel mein 3 sheet - Day-wise, Month-wise, LR Details.
+
+PARTIES (GSTIN + address ek baar)
+- Menu mein "🏢 Parties": party ka naam, GSTIN, address aur bill ka GST type ek baar daalein.
+- LR form mein naam likhte hi GSTIN, aur Bill mein naam/address/GSTIN apne aap aa jaata hai.
+
+KAI LR KA EK BILL
+- Bill page par pehli LR chunein, phir "➕ Is bill mein aur LR jodein" se baaki LR tick karein.
+- Har LR ki alag line banti hai; amount jud kar total aata hai. Juda hua LR kisi aur bill mein nahi jaata.
+
+A4 PRINT
+- LR A4 aadi (landscape) aur Bill A4 khadi (portrait) page par, kinaron se thoda andar - print mein kuch nahi katega.
+
