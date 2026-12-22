@@ -30,8 +30,7 @@ STREAMLIT CLOUD PAR LE JANE KE LIYE
 
 LR KE UPAR KI DETAILS / LOGO
 - .streamlit\secrets.toml mein COMPANY_NAME, GSTIN, MOBILES, EMAIL, JURISDICTION badlein - ye PDF mein chhapti hain.
-- Saikrupa Transport ka naam, address aur GSTIN (27APPPN7247E1ZH) pehle se bhare hain.
-- Mobile, email, bank details, apna logo, signature aur mohar (stamp) Company Details tab se bharein / upload karein.
+- Logo (Hanuman ji) aur digital signature zip mein pehle se hain: logo.png aur signature.png. Badalna ho to Company Details tab se upload karein.
 - PDF ka size A4 landscape se thoda lamba hai; print karte waqt "Fit to page" chunein.
 
 UPDATE KAISE KAREIN
